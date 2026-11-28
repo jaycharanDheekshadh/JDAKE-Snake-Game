@@ -5,7 +5,8 @@
 //Connections:                                                                                                           |
 //OLED- GND-GND, VDD-3.3V, SCK-Pin 21(SCL),SDA-Pin 20(SDA)                                                               |
 //Joystick- GND-GND, +5V-5V, VRX-A0, VRY-A1, SW-Pin 2                                                                    |
-//                     OLED product code- GM009605v4.3                                                                   |
+//                     OLED product code = GM009605v4.3                                                                  |
+//                     Joystick product code = HW-504                                                                    |
 //IMPORTANT:                                                                                                             |
 //*The input of the joystick is not inverted, just change the direction of the joystick to get the perfect angle         |
 //*If the game is cramped then thats a bug too, report it                                                                |
