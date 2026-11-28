@@ -1,5 +1,4 @@
 # 🐍 JDAKE Snake Game
-The Entire code for Arduino IDE:[JDAKE_Sketch.txt](https://github.com/user-attachments/files/35545299/JDAKE_Sketch.txt)
 
 
 
