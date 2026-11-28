@@ -54,7 +54,7 @@ The game uses the Arduino Mega's EEPROM storage to save supported game progress 
 
 ## 🧾 Accounts
 
-This game also uses Accounts up to 6 accounts can be added each having different storage spaces
+This game also uses Accounts. Up to 6 accounts can be added each having different storage spaces
 
 ## 📦 Version
 
