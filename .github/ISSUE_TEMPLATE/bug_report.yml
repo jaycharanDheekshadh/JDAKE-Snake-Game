@@ -1,0 +1,124 @@
+
+name: "JDAKE Bug Report"
+description: "Report a bug in JDAKE Snake Game."
+title: "[BUG] "
+body:
+  - type: markdown
+    attributes:
+      value: |
+        ## 🐍 JDAKE Bug Reporting
+        Thanks for helping improve JDAKE!
+        Please provide accurate details so the developer can reproduce the bug.
+
+  - type: dropdown
+    id: version
+    attributes:
+      label: Game version
+      description: Which version are you playing?
+      options:
+        - "V1.1 ULTRA"
+        - "V1.2 ULTRA (testing build)"
+        - "Other / Not sure"
+      default: 0
+    validations:
+      required: true
+
+  - type: dropdown
+    id: category
+    attributes:
+      label: Bug category
+      description: Which part of the game has a problem?
+      options:
+        - "Gameplay / Snake movement"
+        - "Joystick / Controls"
+        - "OLED display / Menus"
+        - "Food / Scoring / Power-ups"
+        - "Worlds / Bosses / Obstacles"
+        - "Achievements / Daily challenges / Skins"
+        - "Accounts / Profiles"
+        - "EEPROM / Saved progress"
+        - "Crash / Restart / Performance"
+        - "Other"
+    validations:
+      required: true
+
+  - type: dropdown
+    id: hardware
+    attributes:
+      label: Hardware setup
+      options:
+        - "Arduino Mega 2560 + SSD1306 OLED + Joystick"
+        - "Modified wiring or other hardware"
+        - "Not sure"
+      default: 0
+    validations:
+      required: true
+
+  - type: textarea
+    id: description
+    attributes:
+      label: What happened?
+      description: Describe the bug you encountered.
+      placeholder: Explain what went wrong...
+    validations:
+      required: true
+
+  - type: textarea
+    id: reproduction
+    attributes:
+      label: Steps to reproduce
+      description: Explain how the developer can trigger this bug.
+      placeholder: |
+        1. Open the game...
+        2. Select...
+        3. Press...
+        4. The bug appears...
+    validations:
+      required: true
+
+  - type: textarea
+    id: expected
+    attributes:
+      label: Expected behaviour
+      description: What should have happened?
+      placeholder: Explain the expected result...
+    validations:
+      required: true
+
+  - type: textarea
+    id: actual
+    attributes:
+      label: Actual behaviour
+      description: What actually happened?
+      placeholder: Explain the actual result...
+    validations:
+      required: true
+
+  - type: dropdown
+    id: frequency
+    attributes:
+      label: How often does this happen?
+      options:
+        - "Every time"
+        - "Sometimes"
+        - "Happened once"
+        - "Cannot reproduce"
+    validations:
+      required: true
+
+  - type: textarea
+    id: additional
+    attributes:
+      label: Additional information
+      description: Anything else that might help?
+      placeholder: Optional details...
+    validations:
+      required: false
+
+  - type: upload
+    id: evidence
+    attributes:
+      label: Screenshots or videos
+      description: Upload a photo of the OLED, wiring, or a video showing the bug.
+    validations:
+      required: false
