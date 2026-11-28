@@ -58,8 +58,8 @@ This game also uses Accounts. Up to 6 accounts can be added each having differen
 
 ## 📦 Versions
 
-**V1.1 ULTRA**
-**V1.2 ULTRA(Working on it)**
+*V1.1 ULTRA,*
+*V1.2 ULTRA(Working on it)*
 
 
 
