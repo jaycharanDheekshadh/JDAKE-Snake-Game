@@ -1,0 +1,196 @@
+
+name: Update JDAKE Hall of Fame
+
+on:
+  issues:
+    types: [labeled, unlabeled]
+
+permissions:
+  contents: write
+  issues: read
+
+jobs:
+  update-hall-of-fame:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Rebuild Hall of Fame
+        uses: actions/github-script@v9
+        with:
+          retries: 3
+          script: |
+            const { owner, repo } = context.repo;
+
+            const sectionByLabel = {
+              "hof:bug-hunter": "BUG-HUNTERS",
+              "hof:idea-creator": "IDEA-CREATORS"
+            };
+
+            const eventLabel = context.payload.label?.name;
+
+            if (
+              !eventLabel ||
+              !Object.prototype.hasOwnProperty.call(
+                sectionByLabel,
+                eventLabel
+              )
+            ) {
+              core.info("Not a Hall of Fame label. Skipping.");
+              return;
+            }
+
+            // Get all issues, including closed ones.
+            const issues = await github.paginate(
+              github.rest.issues.listForRepo,
+              {
+                owner,
+                repo,
+                state: "all",
+                per_page: 100
+              }
+            );
+
+            const contributors = {
+              "BUG-HUNTERS": new Map(),
+              "IDEA-CREATORS": new Map()
+            };
+
+            // Collect verified contributors from issue labels.
+            for (const issue of issues) {
+              if (issue.pull_request || !issue.user?.login) {
+                continue;
+              }
+
+              const labels = (issue.labels || []).map(label =>
+                typeof label === "string" ? label : label.name
+              );
+
+              const login = issue.user.login;
+
+              for (const [labelName, sectionName] of
+                Object.entries(sectionByLabel)) {
+
+                if (!labels.includes(labelName)) {
+                  continue;
+                }
+
+                const key = login.toLowerCase();
+
+                if (!contributors[sectionName].has(key)) {
+                  contributors[sectionName].set(key, {
+                    login,
+                    issues: []
+                  });
+                }
+
+                contributors[sectionName].get(key).issues.push({
+                  number: issue.number,
+                  url: issue.html_url
+                });
+              }
+            }
+
+            // Find the repository's default branch.
+            const repository = await github.rest.repos.get({
+              owner,
+              repo
+            });
+
+            const branch = repository.data.default_branch;
+
+            // Download README.
+            const response = await github.rest.repos.getContent({
+              owner,
+              repo,
+              path: "README.md",
+              ref: branch
+            });
+
+            if (
+              Array.isArray(response.data) ||
+              response.data.type !== "file"
+            ) {
+              throw new Error("README.md was not found.");
+            }
+
+            const original = Buffer.from(
+              response.data.content,
+              "base64"
+            ).toString("utf8");
+
+            let readme = original;
+
+            // Update each Hall of Fame section.
+            for (const section of [
+              "BUG-HUNTERS",
+              "IDEA-CREATORS"
+            ]) {
+              const startMarker =
+                `<!-- JDAKE-HOF:${section}:START -->`;
+
+              const endMarker =
+                `<!-- JDAKE-HOF:${section}:END -->`;
+
+              const start = readme.indexOf(startMarker);
+
+              const end = readme.indexOf(
+                endMarker,
+                start + startMarker.length
+              );
+
+              if (start === -1 || end === -1) {
+                throw new Error(
+                  `Missing README markers for ${section}`
+                );
+              }
+
+              const people = [
+                ...contributors[section].values()
+              ].sort((a, b) =>
+                a.login.localeCompare(b.login)
+              );
+
+              const lines = people.map(person => {
+                const links = person.issues
+                  .sort((a, b) => a.number - b.number)
+                  .map(item =>
+                    `[#${item.number}](${item.url})`
+                  )
+                  .join(", ");
+
+                return (
+                  `- [@${person.login}]` +
+                  `(https://github.com/${person.login}) — ${links}`
+                );
+              });
+
+              const content = lines.length
+                ? lines.join("\n")
+                : "_No verified contributors yet._";
+
+              readme =
+                readme.slice(0, start + startMarker.length) +
+                "\n" +
+                content +
+                "\n" +
+                readme.slice(end);
+            }
+
+            // Do not create unnecessary commits.
+            if (readme === original) {
+              core.info("Hall of Fame is already up to date.");
+              return;
+            }
+
+            // Save updated README automatically.
+            await github.rest.repos.createOrUpdateFileContents({
+              owner,
+              repo,
+              path: "README.md",
+              message: "chore: update JDAKE Hall of Fame",
+              content: Buffer.from(readme, "utf8").toString("base64"),
+              sha: response.data.sha,
+              branch
+            });
+
+            core.info("JDAKE Hall of Fame updated successfully!");
