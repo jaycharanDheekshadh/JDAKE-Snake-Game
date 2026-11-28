@@ -1,4 +1,4 @@
-# 🐍 JDAKE Snake Game – V1.1 ULTRA
+# 🐍 JDAKE Snake Game
 The Entire code for Arduino IDE:
 [JDAKE_Sketch..txt](https://github.com/user-attachments/files/35541620/JDAKE_Sketch.txt)
 
@@ -56,9 +56,10 @@ The game uses the Arduino Mega's EEPROM storage to save supported game progress 
 
 This game also uses Accounts. Up to 6 accounts can be added each having different storage spaces
 
-## 📦 Version
+## 📦 Versions
 
-**V1.2 ULTRA**
+**V1.1 ULTRA**
+**V1.2 ULTRA(Working on it)**
 
 
 
