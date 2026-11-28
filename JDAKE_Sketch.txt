@@ -1,11 +1,10 @@
-
 //========================================================================================================================
-//                          JDAKE SNAKE GAME                                                                             |
-//                                                                                           |
-//                                                                                                       |
-//                                                                    |
-//                             V1.1 ULTRA                                                                                |
-//                  Contains Arduino MEGA, OLED, Joystick                                                                |
+//                                                   JDAKE SNAKE GAME                                                    |
+//                                                                                                                       |
+//                                                                                                                       |
+//                                                                                                                       |
+//                                                      V1.1 ULTRA                                                       |
+//                                            Contains Arduino MEGA, OLED, Joystick                                      |
 //Connections:                                                                                                           |
 //OLED- GND-GND, VDD-3.3V, SCK-Pin 21(SCL),SDA-Pin 20(SDA)                                                               |
 //Joystick- GND-GND, +5V-5V, VRX-A0, VRY-A1, SW-Pin 2                                                                    |
@@ -15,7 +14,7 @@
 //*If the game is cramped then thats a bug too, report it                                                                |
 //*Arduino MEGA is used, If you use any other boards, it may most likely more bugs occur because of low memory           |
 //*EEPROM storage is used, Don't worry about loosing progress. your progress is saved including skins                    |                                                            |
-//========================================================================================================================        |
+//========================================================================================================================        
 #include <Wire.h>
 #include <EEPROM.h>
 #include <stdio.h>
