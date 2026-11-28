@@ -1,4 +1,3 @@
-
 //========================================================================================================================
 //                                             JDAKE SNAKE GAME                                                          |
 //                                                V1.1 ULTRA                                                             |
@@ -114,6 +113,11 @@ bool developerResetJoystickReady = true;
 #define ACCOUNT_TEXT_DISPLAY_NAME 5
 #define ACCOUNT_TEXT_NEW_PASSWORD 6
 #define ACCOUNT_TEXT_CONFIRM_NEW_PASSWORD 7
+#define ACCOUNT_TEXT_DEVELOPER_PASSWORD 8
+
+// Password required every time Developer Settings is opened.
+// This is a simple local menu lock, not cryptographic device security.
+const char DEVELOPER_SETTINGS_PASSWORD[] = "SNAKE";
 
 // Account-relative addresses. The original player-save layout remains intact
 // inside every account slot.
@@ -1394,6 +1398,7 @@ bool allSecretChallengesCompleted() {
   return (secretChallengeFlags & 0x07) == 0x07;
 }
 
+
 int getEndlessBestScore(byte difficulty) {
   if (difficulty > 3) return 0;
 
@@ -2288,6 +2293,7 @@ void completeCurrentWorld() {
   fireworksTimer = millis();
 }
 
+
 //========================================================================================================================
 // DAILY CHALLENGES
 //========================================================================================================================
@@ -3043,6 +3049,7 @@ void updateMenuSelection(
   }
 }
 
+
 //========================================================================================================================
 // COMBO AND FOOD SYSTEM
 //========================================================================================================================
@@ -3493,6 +3500,7 @@ void processFoodScore() {
   );
 
   foodsEatenThisRun++;
+
 
   currentLevel =
     1 + foodsEatenThisRun / 5;
@@ -4334,6 +4342,7 @@ void drawGameHud() {
     display.fillRect(69, 9, levelWidth, 1, SSD1306_WHITE);
   }
 }
+
 
 //========================================================================================================================
 // ANIMATIONS
@@ -5440,6 +5449,7 @@ void handleTutorial(
   display.display();
 }
 
+
 //========================================================================================================================
 // ACCOUNT SYSTEM
 //========================================================================================================================
@@ -6004,6 +6014,28 @@ void finishAccountTextEntry() {
 
       state = ACCOUNT_SETTINGS;
       break;
+
+    case ACCOUNT_TEXT_DEVELOPER_PASSWORD:
+      if (strcmp(accountTextBuffer, DEVELOPER_SETTINGS_PASSWORD) == 0) {
+        accountNotice[0] = '\0';
+        developerSettingsSelection = 0;
+        developerSettingsJoystickReady = true;
+        state = DEVELOPER_SETTINGS;
+      }
+      else {
+        // Wrong password: clear the entry and remain on the locked prompt.
+        accountTextBuffer[0] = '\0';
+        accountTextCharacter = 0;
+        strncpy(
+          accountNotice,
+          "WRONG PASSWORD",
+          sizeof(accountNotice) - 1
+        );
+        accountNotice[sizeof(accountNotice) - 1] = '\0';
+        accountTextJoystickReady = true;
+        state = ACCOUNT_TEXT_ENTRY;
+      }
+      break;
   }
 
   accountNotice[sizeof(accountNotice) - 1] = '\0';
@@ -6012,6 +6044,7 @@ void finishAccountTextEntry() {
   signupJoystickReady = true;
   loginJoystickReady = true;
 }
+
 
 void attemptAccountLogin() {
   if (
@@ -6366,7 +6399,8 @@ void drawAccountTextEntry() {
     accountTextTarget == ACCOUNT_TEXT_SIGNUP_CONFIRM ||
     accountTextTarget == ACCOUNT_TEXT_LOGIN_PASSWORD ||
     accountTextTarget == ACCOUNT_TEXT_NEW_PASSWORD ||
-    accountTextTarget == ACCOUNT_TEXT_CONFIRM_NEW_PASSWORD
+    accountTextTarget == ACCOUNT_TEXT_CONFIRM_NEW_PASSWORD ||
+    accountTextTarget == ACCOUNT_TEXT_DEVELOPER_PASSWORD
   ) {
     for (byte i = 0; i < strlen(accountTextBuffer); i++) {
       display.print('*');
@@ -6393,7 +6427,12 @@ void drawAccountTextEntry() {
   }
 
   display.setCursor(9, 58);
-  display.print("L/R CHAR  PRESS ADD");
+  if (accountNotice[0]) {
+    display.print(accountNotice);
+  }
+  else {
+    display.print("L/R CHAR  PRESS ADD");
+  }
 
   display.display();
 }
@@ -6966,6 +7005,7 @@ void loop() {
 
     drawDeveloperSettings(currentButtonState);
 
+
     if (buttonReleased) {
       if (developerSettingsSelection < 3) {
         applyDeveloperAction(
@@ -7243,7 +7283,11 @@ void loop() {
           developerSettingsSelection = 0;
           developerSettingsJoystickReady = true;
 
-          state = DEVELOPER_SETTINGS;
+          startAccountTextEntry(
+            ACCOUNT_TEXT_DEVELOPER_PASSWORD,
+            SETTINGS,
+            "DEV PASSWORD"
+          );
         }
         else {
           startSelection = 0;
