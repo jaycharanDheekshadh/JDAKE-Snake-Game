@@ -68,4 +68,21 @@ This game also uses Accounts. Up to 6 accounts can be added each having differen
 
 ---
 
+## 🏆 JDAKE Community Hall of Fame
+
+### 🐛 Bug Hunters
+<!-- JDAKE-HOF:BUG-HUNTERS:START -->
+_No verified contributors yet._
+<!-- JDAKE-HOF:BUG-HUNTERS:END -->
+
+### 💡 Idea Creators
+<!-- JDAKE-HOF:IDEA-CREATORS:START -->
+_No verified contributors yet._
+<!-- JDAKE-HOF:IDEA-CREATORS:END -->
+
+### 🤝 Community Helpers
+_Recognized by the JDAKE developer._
+
+
 Thanks for checking out JDAKE Snake Game!
+
