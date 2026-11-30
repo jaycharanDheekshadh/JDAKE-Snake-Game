@@ -1,128 +1,96 @@
-# Contributor Covenant Code of Conduct
+# Contributing to JDAKE Snake Game 🐍
 
-## Our Pledge
+Thank you for your interest in contributing to **JDAKE Snake Game!**
 
-We as members, contributors, and leaders pledge to make participation in our
-community a harassment-free experience for everyone, regardless of age, body
-size, visible or invisible disability, ethnicity, sex characteristics, gender
-identity and expression, level of experience, education, socio-economic status,
-nationality, personal appearance, race, religion, or sexual identity
-and orientation.
+Every useful bug report, suggestion, improvement, and code contribution helps make JDAKE better.
 
-We pledge to act and interact in ways that contribute to an open, welcoming,
-diverse, inclusive, and healthy community.
+## 1. Before Contributing
 
-## Our Standards
+Before making changes:
 
-Examples of behavior that contributes to a positive environment for our
-community include:
+- Read the project's README and Security & Project Policy.
+- Check existing Issues and Pull Requests to avoid duplicates.
+- Make sure your contribution is related to JDAKE.
+- Discuss major features or design changes with the maintainer before starting work.
 
-* Demonstrating empathy and kindness toward other people
-* Being respectful of differing opinions, viewpoints, and experiences
-* Giving and gracefully accepting constructive feedback
-* Accepting responsibility and apologizing to those affected by our mistakes,
-  and learning from the experience
-* Focusing on what is best not just for us as individuals, but for the
-  overall community
+## 2. Reporting Bugs
 
-Examples of unacceptable behavior include:
+Found a bug? Please open a GitHub Issue and include:
 
-* The use of sexualized language or imagery, and sexual attention or
-  advances of any kind
-* Trolling, insulting or derogatory comments, and personal or political attacks
-* Public or private harassment
-* Publishing others' private information, such as a physical or email
-  address, without their explicit permission
-* Other conduct which could reasonably be considered inappropriate in a
-  professional setting
+- JDAKE version.
+- Arduino board and hardware used.
+- Clear description of the problem.
+- Steps to reproduce the bug.
+- Screenshots, videos, or compiler errors, if available.
 
-## Enforcement Responsibilities
+Please avoid submitting duplicate bug reports.
 
-Community leaders are responsible for clarifying and enforcing our standards of
-acceptable behavior and will take appropriate and fair corrective action in
-response to any behavior that they deem inappropriate, threatening, offensive,
-or harmful.
+## 3. Suggesting Features
 
-Community leaders have the right and responsibility to remove, edit, or reject
-comments, commits, code, wiki edits, issues, and other contributions that are
-not aligned to this Code of Conduct, and will communicate reasons for moderation
-decisions when appropriate.
+Have an idea for JDAKE?
 
-## Scope
+Open a Feature Request and explain:
 
-This Code of Conduct applies within all community spaces, and also applies when
-an individual is officially representing the community in public spaces.
-Examples of representing our community include using an official e-mail address,
-posting via an official social media account, or acting as an appointed
-representative at an online or offline event.
+- What feature you want to add.
+- How it would improve the game.
+- How you think it should work.
+- Any additional design ideas.
 
-## Enforcement
+Feature suggestions are reviewed by the maintainer. Not every suggestion is guaranteed to be implemented.
 
-Instances of abusive, harassing, or otherwise unacceptable behavior may be
-reported to the community leaders responsible for enforcement at
-.
-All complaints will be reviewed and investigated promptly and fairly.
+## 4. Code Contributions
 
-All community leaders are obligated to respect the privacy and security of the
-reporter of any incident.
+To contribute code:
 
-## Enforcement Guidelines
+1. Fork the repository.
+2. Create a separate branch for your changes.
+3. Make your changes.
+4. Test your code whenever possible.
+5. Submit a Pull Request with a clear description.
 
-Community leaders will follow these Community Impact Guidelines in determining
-the consequences for any action they deem in violation of this Code of Conduct:
+Please keep changes organized and avoid modifying unrelated parts of the project.
 
-### 1. Correction
+## 5. Hardware Compatibility
 
-**Community Impact**: Use of inappropriate language or other behavior deemed
-unprofessional or unwelcome in the community.
+JDAKE is primarily designed for:
 
-**Consequence**: A private, written warning from community leaders, providing
-clarity around the nature of the violation and an explanation of why the
-behavior was inappropriate. A public apology may be requested.
+- Arduino Mega 2560
+- SSD1306 OLED display (128×64, I2C)
+- Analog joystick
 
-### 2. Warning
+Contributors should test hardware-related changes whenever possible and clearly mention any additional hardware requirements.
 
-**Community Impact**: A violation through a single incident or series
-of actions.
+## 6. Important Development Guidelines
 
-**Consequence**: A warning with consequences for continued behavior. No
-interaction with the people involved, including unsolicited interaction with
-those enforcing the Code of Conduct, for a specified period of time. This
-includes avoiding interactions in community spaces as well as external channels
-like social media. Violating these terms may lead to a temporary or
-permanent ban.
+- Preserve existing game progress and EEPROM data whenever possible.
+- Avoid introducing unnecessary memory usage.
+- Keep the OLED interface readable and uncluttered.
+- Do not introduce hidden data collection, malicious code, or unauthorized account access.
+- Do not include passwords, private keys, or personal information.
+- Explain any changes to EEPROM addresses or save formats.
 
-### 3. Temporary Ban
+## 7. Pull Request Review
 
-**Community Impact**: A serious violation of community standards, including
-sustained inappropriate behavior.
+All Pull Requests are subject to maintainer review.
 
-**Consequence**: A temporary ban from any sort of interaction or public
-communication with the community for a specified period of time. No public or
-private interaction with the people involved, including unsolicited interaction
-with those enforcing the Code of Conduct, is allowed during this period.
-Violating these terms may lead to a permanent ban.
+The maintainer may request changes, approve, or reject a contribution.
 
-### 4. Permanent Ban
+Submitting a Pull Request does not guarantee that it will be merged.
 
-**Community Impact**: Demonstrating a pattern of violation of community
-standards, including sustained inappropriate behavior,  harassment of an
-individual, or aggression toward or disparagement of classes of individuals.
+## 8. Respect the Community
 
-**Consequence**: A permanent ban from any sort of public interaction within
-the community.
+Be respectful, helpful, and constructive.
 
-## Attribution
+Harassment, spam, malicious submissions, and unrelated content are not welcome.
 
-This Code of Conduct is adapted from the [Contributor Covenant][homepage],
-version 2.0, available at
-https://www.contributor-covenant.org/version/2/0/code_of_conduct.html.
+---
 
-Community Impact Guidelines were inspired by [Mozilla's code of conduct
-enforcement ladder](https://github.com/mozilla/diversity).
+## Thank You!
 
-[homepage]: https://www.contributor-covenant.org
+Your time and contributions are appreciated.
 
-For answers to common questions about this code of conduct, see the FAQ at
-https://www.contributor-covenant.org/faq. Translations are available at
-https://www.contributor-covenant.org/translations.
+Whether you report a bug, suggest an idea, or improve the code, you're helping JDAKE grow.
+
+**Happy coding!**
+
+**— JDAKE Development Team** 🐍
