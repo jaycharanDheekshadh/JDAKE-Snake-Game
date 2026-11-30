@@ -48,6 +48,7 @@ int activeAccountDataBase = 0;
 #define ACCOUNT_DATA_SLOT_SIZE 64
 #define ACCOUNT_DIRECTORY_MAGIC_ADDRESS 511
 #define ACCOUNT_DIRECTORY_MAGIC 0xD2
+#define EEPROM_LAST_ACCOUNT_ADDRESS 510
 #define ACCOUNT_META_BASE 512
 #define ACCOUNT_META_RECORD_SIZE 32
 #define ACCOUNT_RECORD_MAGIC 0xAC
@@ -725,11 +726,25 @@ void setup() {
 
   playStartupAnimation();
 
-  state = ACCOUNT_GATE;
+  // Restore the last successfully signed-in account after a power cycle.
+  // 0xFF means no remembered account (for example, after logout).
+  byte savedAccount = EEPROM.read(EEPROM_LAST_ACCOUNT_ADDRESS);
 
-  accountGateSelection = countAccounts() == 0 ? 0 : 1;
+  if (
+    savedAccount < ACCOUNT_MAX_COUNT &&
+    accountExists(savedAccount)
+  ) {
+    activateAccount(savedAccount);
+  }
+  else {
+    EEPROM.update(EEPROM_LAST_ACCOUNT_ADDRESS, 0xFF);
 
-  accountGateJoystickReady = true;
+    state = ACCOUNT_GATE;
+
+    accountGateSelection = countAccounts() == 0 ? 0 : 1;
+
+    accountGateJoystickReady = true;
+  }
 
   lastButtonState = digitalRead(joyButton);
 }
@@ -5753,6 +5768,9 @@ void activateAccount(byte slot) {
 
   activeAccountSlot = slot;
 
+  // Remember this account so the next power-on skips the login screen.
+  EEPROM.update(EEPROM_LAST_ACCOUNT_ADDRESS, slot);
+
   activeAccountDataBase =
     (int)slot * ACCOUNT_DATA_SLOT_SIZE;
 
@@ -5820,6 +5838,9 @@ void activateAccount(byte slot) {
 
 void returnToAccountGate() {
   saveCurrentAccountData();
+
+  // Explicit logout: require login again on the next startup.
+  EEPROM.update(EEPROM_LAST_ACCOUNT_ADDRESS, 0xFF);
 
   accountSessionActive = false;
 
