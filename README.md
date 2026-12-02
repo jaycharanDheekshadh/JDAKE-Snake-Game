@@ -20,6 +20,7 @@ Welcome to JDAKE Snake Game! A feature-packed Snake game built using Arduino Meg
 - EEPROM save system
 - Tutorial and settings menus
 - Up to 6 Accounts
+- Ranking system
 
 ## 🔧 Hardware Required
 
@@ -56,6 +57,10 @@ The game uses the Arduino Mega's EEPROM storage to save supported game progress 
 ## 🧾 Accounts
 
 This game also uses Accounts. Up to 6 accounts can be added each having different storage spaces
+
+## 🎉 Ranked
+
+To enter ranked click Start run and click Champian Tour, have fun and rankup to Archnemesis!
 
 ## 📦 Versions
 
