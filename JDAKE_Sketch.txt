@@ -156,6 +156,19 @@ const char DEVELOPER_SETTINGS_PASSWORD[] = "SNAKE";
 #define EEPROM_DEVELOPER_UNLOCK_MAGIC_ADDRESS (activeAccountDataBase + 56)
 #define EEPROM_DEVELOPER_UNLOCK_MAGIC 0xE6
 
+// Champion Tournament progress (per account).
+#define EEPROM_TOURNAMENT_MAGIC_ADDRESS (activeAccountDataBase + 57)
+#define EEPROM_TOURNAMENT_RANK_ADDRESS  (activeAccountDataBase + 58)
+#define EEPROM_TOURNAMENT_ROUND_ADDRESS (activeAccountDataBase + 59)
+#define EEPROM_TOURNAMENT_JRP_ADDRESS   (activeAccountDataBase + 60)
+#define EEPROM_TOURNAMENT_MAGIC 0x72
+
+#define TOURNAMENT_RANK_COUNT 20
+#define TOURNAMENT_ROUNDS_PER_RANK 10
+#define TOURNAMENT_TARGET_SCORE 10
+#define TOURNAMENT_JRP_PER_ROUND 10
+#define TOURNAMENT_JRP_PER_RANK 200
+
 #define EEPROM_SNAKE_STYLE_CHECK_SEED 0xA7
 #define EEPROM_FEATURE_MAGIC 0xC3
 #define EEPROM_PROGRESSION_MAGIC 0x9B
@@ -202,10 +215,32 @@ const unsigned long minimumIntervals[4] = {
 enum GameMode {
   NORMAL_MODE,
   WORLD_MODE,
-  ENDLESS_MODE
+  ENDLESS_MODE,
+  TOURNAMENT_MODE
 };
 
 GameMode gameMode = NORMAL_MODE;
+
+// Champion Tournament progression. JRP thresholds determine rank; rounds cycle independently.
+const char *tournamentRankNames[TOURNAMENT_RANK_COUNT] = {
+  "BRONZE I", "BRONZE II", "BRONZE III",
+  "SILVER I", "SILVER II", "SILVER III",
+  "GOLD I", "GOLD II", "GOLD III",
+  "PLATINUM I", "PLATINUM II", "PLATINUM III",
+  "DIAMOND I", "DIAMOND II", "DIAMOND III",
+  "IRON I", "IRON II", "IRON III",
+  "NEMESIS", "ARCHNEMESIS"
+};
+
+byte tournamentRank = 0;
+byte tournamentRound = 1;
+uint16_t tournamentJRP = 0;
+bool tournamentLastRoundWon = false;
+bool tournamentLastPromoted = false;
+bool tournamentLastDemoted = false;
+byte tournamentLastPenalty = 0;
+int tournamentResultSelection = 0;
+bool tournamentResultJoystickReady = true;
 
 enum GameState {
   START,
@@ -231,7 +266,8 @@ enum GameState {
   ACCOUNT_SETTINGS,
   ACCOUNT_INFO,
   DEVELOPER_SETTINGS,
-  DEVELOPER_RESET_CONFIRM
+  DEVELOPER_RESET_CONFIRM,
+  TOURNAMENT_RESULT
 };
 
 GameState state = START;
@@ -631,6 +667,17 @@ bool snakeHeadHitsMeteor();
 bool snakeHeadHitsBossAttack();
 
 void startGameMode(GameMode mode);
+
+// CHAMPION TOURNAMENT
+void loadTournamentProgress();
+void saveTournamentProgress();
+uint16_t getTournamentRankMinimum(byte rank);
+byte getTournamentRankFromJRP(uint16_t jrp);
+byte getTournamentFailurePenalty();
+void startTournamentRound();
+void completeTournamentRound();
+void failTournamentRound();
+void drawTournamentResultScreen(bool buttonState);
 
 // ACCOUNT SYSTEM FUNCTIONS
 
@@ -3482,8 +3529,14 @@ void updateTimedEffects() {
 void addScore(int points) {
   long newScore = (long)score + points;
 
-  if (newScore > MAX_SCORE) {
-    newScore = MAX_SCORE;
+  // Tournament rounds stop at exactly 10 run points.
+  long scoreLimit =
+    gameMode == TOURNAMENT_MODE
+    ? TOURNAMENT_TARGET_SCORE
+    : MAX_SCORE;
+
+  if (newScore > scoreLimit) {
+    newScore = scoreLimit;
   }
 
   score = (int)newScore;
@@ -4303,6 +4356,9 @@ void drawGameHud() {
   else if (gameMode == ENDLESS_MODE) {
     display.print("\x7E");
   }
+  else if (gameMode == TOURNAMENT_MODE) {
+    display.print("T");
+  }
   else if (selectedDifficulty == 0) {
     display.print("E");
   }
@@ -4503,9 +4559,12 @@ void drawPauseMenu(
 ) {
   drawArcadeFrame("PAUSED", "GAME HALTED");
 
+  bool inTournament = inGame && gameMode == TOURNAMENT_MODE;
+
   display.drawRoundRect(
     10, 19,
-    108, 11,
+    108,
+    inTournament ? 18 : 11,
     3,
     SSD1306_WHITE
   );
@@ -4513,15 +4572,27 @@ void drawPauseMenu(
   if (inGame) {
     char info[24];
 
-    snprintf(
-      info,
-      sizeof(info),
-      "SCORE %d   LEVEL %d",
-      score,
-      currentLevel
-    );
-
-    drawCenteredText(info, 21);
+    if (inTournament) {
+      drawCenteredText(tournamentRankNames[tournamentRank], 21);
+      snprintf(
+        info,
+        sizeof(info),
+        "ROUND %u/10  JRP %u",
+        tournamentRound,
+        tournamentJRP
+      );
+      drawCenteredText(info, 30);
+    }
+    else {
+      snprintf(
+        info,
+        sizeof(info),
+        "SCORE %d   LEVEL %d",
+        score,
+        currentLevel
+      );
+      drawCenteredText(info, 21);
+    }
   }
   else {
     drawCenteredText("TUTORIAL SESSION", 21);
@@ -4538,28 +4609,35 @@ void drawPauseMenu(
     "EXIT PRACTICE"
   };
 
+  const char *tournament[2] = {
+    "RESUME",
+    "QUIT TOURNEY"
+  };
+
   const char *tutorial[2] = {
     "RESUME",
     "QUIT"
   };
 
   bool inTutorial = (returnState == TUTORIAL);
+  bool inPractice = (inGame && practiceMode);
 
   int count =
-    (inTutorial || (inGame && practiceMode))
+    (inTutorial || inPractice || inTournament)
     ? 2
     : 3;
 
   for (int i = 0; i < count; i++) {
-    int y =
-      count == 3
-      ? 33 + i * 9
-      : 36 + i * 12;
+    int y = inTournament
+      ? 40 + i * 10
+      : (count == 3 ? 33 + i * 9 : 36 + i * 12);
 
     const char *label =
       inTutorial
       ? tutorial[i]
-      : ((inGame && practiceMode) ? practice[i] : normal[i]);
+      : (inTournament
+        ? tournament[i]
+        : (inPractice ? practice[i] : normal[i]));
 
     drawArcadeButton(
       17,
@@ -4673,21 +4751,22 @@ void drawSettingsMenu(bool currentButtonState) {
 void drawModeSelectMenu(bool currentButtonState) {
   drawArcadeFrame("PLAY MODE", "");
 
-  const char *labels[4] = {
+  const char *labels[5] = {
     "NORMAL GAME",
     "WORLD MODE",
     "ENDLESS",
+    "CHAMPION TOUR",
     "BACK"
   };
 
-  for (byte i = 0; i < 4; i++) {
-    int y = 17 + i * 10;
+  for (byte i = 0; i < 5; i++) {
+    int y = 17 + i * 9;
 
     drawArcadeButton(
       13,
       y,
       102,
-      9,
+      8,
       labels[i],
       modeSelection == i,
       currentButtonState
@@ -4706,6 +4785,9 @@ void drawModeSelectMenu(bool currentButtonState) {
   else if (modeSelection == 2) {
     display.print("ENDLESS BEST ");
     display.print((unsigned int)getEndlessBestScore((byte)selectedDifficulty));
+  }
+  else if (modeSelection == 3) {
+    display.print("SOLO RANK PROGRESSION");
   }
   else {
     display.print("BACK TO MAIN MENU");
@@ -5467,6 +5549,272 @@ void handleTutorial(
 
 
 //========================================================================================================================
+// CHAMPION TOURNAMENT
+//========================================================================================================================
+
+uint16_t getTournamentRankMinimum(byte rank) {
+  // Official division thresholds supplied for JDAKE Champion Tournament.
+  // Archnemesis has a 400-point step after Nemesis.
+  static const uint16_t rankMinimums[TOURNAMENT_RANK_COUNT] = {
+    0, 200, 400,
+    600, 800, 1000,
+    1200, 1400, 1600,
+    1800, 2000, 2200,
+    2400, 2600, 2800,
+    3000, 3200, 3400,
+    3600, 4000
+  };
+
+  if (rank >= TOURNAMENT_RANK_COUNT) {
+    rank = TOURNAMENT_RANK_COUNT - 1;
+  }
+
+  return rankMinimums[rank];
+}
+
+byte getTournamentRankFromJRP(uint16_t jrp) {
+  byte rank = 0;
+
+  for (byte i = 1; i < TOURNAMENT_RANK_COUNT; i++) {
+    if (jrp >= getTournamentRankMinimum(i)) {
+      rank = i;
+    }
+    else {
+      break;
+    }
+  }
+
+  return rank;
+}
+
+byte getTournamentFailurePenalty() {
+  if (tournamentRank == 0) return 4;   // Bronze I
+  if (tournamentRank == 18) return 25; // Nemesis
+  if (tournamentRank == 19) return 50; // Archnemesis
+  return 20;
+}
+
+void saveTournamentProgress() {
+  if (!accountSessionActive) return;
+
+  EEPROM.update(
+    EEPROM_TOURNAMENT_RANK_ADDRESS,
+    tournamentRank
+  );
+
+  EEPROM.update(
+    EEPROM_TOURNAMENT_ROUND_ADDRESS,
+    tournamentRound
+  );
+
+  EEPROM.put(
+    EEPROM_TOURNAMENT_JRP_ADDRESS,
+    tournamentJRP
+  );
+
+  EEPROM.update(
+    EEPROM_TOURNAMENT_MAGIC_ADDRESS,
+    EEPROM_TOURNAMENT_MAGIC
+  );
+}
+
+void loadTournamentProgress() {
+  if (
+    EEPROM.read(EEPROM_TOURNAMENT_MAGIC_ADDRESS)
+    != EEPROM_TOURNAMENT_MAGIC
+  ) {
+    tournamentRank = 0;
+    tournamentRound = 1;
+    tournamentJRP = 0;
+    saveTournamentProgress();
+    return;
+  }
+
+  // Load all three saved tournament values from this account's EEPROM slot.
+  tournamentRank = EEPROM.read(EEPROM_TOURNAMENT_RANK_ADDRESS);
+  tournamentRound = EEPROM.read(EEPROM_TOURNAMENT_ROUND_ADDRESS);
+  EEPROM.get(EEPROM_TOURNAMENT_JRP_ADDRESS, tournamentJRP);
+
+  // Validate the stored rank and round before using them.
+  if (tournamentRank >= TOURNAMENT_RANK_COUNT) {
+    tournamentRank = getTournamentRankFromJRP(tournamentJRP);
+  }
+
+  if (
+    tournamentRound < 1 ||
+    tournamentRound > TOURNAMENT_ROUNDS_PER_RANK
+  ) {
+    tournamentRound = 1;
+  }
+
+  // JRP remains the source of truth. Correct an outdated or inconsistent
+  // saved rank without ever resetting or reducing the player's JRP.
+  byte correctRank = getTournamentRankFromJRP(tournamentJRP);
+  if (tournamentRank != correctRank) {
+    tournamentRank = correctRank;
+  }
+
+  // Write back validated values so rank, round, and JRP remain synchronized.
+  saveTournamentProgress();
+}
+
+void startTournamentRound() {
+  gameMode = TOURNAMENT_MODE;
+  practiceMode = false;
+  resetGame(true);
+  state = PLAYING;
+}
+
+void completeTournamentRound() {
+  if (
+    gameMode != TOURNAMENT_MODE ||
+    state != PLAYING
+  ) {
+    return;
+  }
+
+  tournamentLastRoundWon = true;
+  tournamentLastPromoted = false;
+  tournamentLastDemoted = false;
+  tournamentLastPenalty = 0;
+
+  byte previousRank = tournamentRank;
+
+  // Each cleared round grants exactly 10 JRP.
+  // Completing 10 rounds grants 100 JRP in total.
+  if (tournamentJRP <= 65525U) {
+    tournamentJRP += TOURNAMENT_JRP_PER_ROUND;
+  }
+  else {
+    tournamentJRP = 65535U;
+  }
+
+  // The round counter cycles independently of rank.
+  // Rank promotion happens only when JRP reaches its listed threshold.
+  if (tournamentRound < TOURNAMENT_ROUNDS_PER_RANK) {
+    tournamentRound++;
+  }
+  else {
+    tournamentRound = 1;
+  }
+
+  tournamentRank = getTournamentRankFromJRP(tournamentJRP);
+
+  if (tournamentRank > previousRank) {
+    tournamentLastPromoted = true;
+
+    // IMPORTANT: Never reset or clamp JRP on promotion.
+    // The player's total JRP is permanent and continues accumulating.
+    // Rank is recalculated from the threshold table, while the round counter
+    // continues independently and cycles after every 10 cleared rounds.
+  }
+
+  saveTournamentProgress();
+
+  tournamentResultSelection = 0;
+  tournamentResultJoystickReady = true;
+  state = TOURNAMENT_RESULT;
+}
+
+void failTournamentRound() {
+  if (
+    gameMode != TOURNAMENT_MODE ||
+    state != PLAYING
+  ) {
+    return;
+  }
+
+  tournamentLastRoundWon = false;
+  tournamentLastPromoted = false;
+  tournamentLastDemoted = false;
+  tournamentLastPenalty = getTournamentFailurePenalty();
+
+  byte previousRank = tournamentRank;
+
+  // Deduct the rank-specific penalty. JRP cannot become negative.
+  if (tournamentJRP >= tournamentLastPenalty) {
+    tournamentJRP -= tournamentLastPenalty;
+  }
+  else {
+    tournamentJRP = 0;
+  }
+
+  // A failed round always sends the player back to Round 1.
+  tournamentRound = 1;
+
+  // Recalculate rank directly from JRP thresholds.
+  // Bronze I is protected; no rank exists below it.
+  tournamentRank = getTournamentRankFromJRP(tournamentJRP);
+  tournamentLastDemoted = tournamentRank < previousRank;
+
+  saveTournamentProgress();
+
+  tournamentResultSelection = 0;
+  tournamentResultJoystickReady = true;
+  state = TOURNAMENT_RESULT;
+}
+
+void drawTournamentResultScreen(bool buttonState) {
+  drawArcadeFrame("CHAMPION TOUR", "RESULT");
+
+  display.setTextSize(1);
+  display.setTextColor(SSD1306_WHITE);
+
+  drawCenteredText(
+    tournamentLastRoundWon ? "ROUND CLEARED!" : "ROUND FAILED",
+    18
+  );
+
+  drawCenteredText(
+    tournamentRankNames[tournamentRank],
+    28
+  );
+
+  char progressText[22];
+  snprintf(
+    progressText,
+    sizeof(progressText),
+    "R%u/10  JRP:%u",
+    tournamentRound,
+    tournamentJRP
+  );
+  drawCenteredText(progressText, 38);
+
+  if (tournamentLastRoundWon) {
+    drawCenteredText(
+      tournamentLastPromoted ? "PROMOTED! +10 JRP" : "+10 JRP EARNED",
+      46
+    );
+  }
+  else {
+    char penaltyText[22];
+    snprintf(
+      penaltyText,
+      sizeof(penaltyText),
+      tournamentLastDemoted ? "DEMOTED -%u JRP" : "-%u JRP PENALTY",
+      tournamentLastPenalty
+    );
+    drawCenteredText(penaltyText, 46);
+  }
+
+  drawArcadeButton(
+    8, 53, 52, 8,
+    "CONTINUE",
+    tournamentResultSelection == 0,
+    buttonState
+  );
+
+  drawArcadeButton(
+    68, 53, 52, 8,
+    "QUIT",
+    tournamentResultSelection == 1,
+    buttonState
+  );
+
+  display.display();
+}
+
+//========================================================================================================================
 // ACCOUNT SYSTEM
 //========================================================================================================================
 
@@ -5712,6 +6060,7 @@ void saveCurrentAccountData() {
   saveGameProgression();
   saveFeatureProgress();
   saveDailyChallenges();
+  saveTournamentProgress();
 
   if (snakeStyleStorageReady) {
     saveSelectedSnakeStyle();
@@ -5817,6 +6166,7 @@ void activateAccount(byte slot) {
   );
 
   loadDailyChallenges();
+  loadTournamentProgress();
 
   applyPersonalUnlocks();
   updateSurvivalMedals();
@@ -6673,6 +7023,10 @@ void resetActiveAccountProgress() {
   dailyLastTickMillis = millis();
   dailyLastSaveMillis = millis();
 
+  tournamentRank = 0;
+  tournamentRound = 1;
+  tournamentJRP = 0;
+
   EEPROM.update(
     EEPROM_MAGIC_ADDRESS,
     EEPROM_MAGIC
@@ -6708,6 +7062,7 @@ void resetActiveAccountProgress() {
   saveDeveloperUnlockFlags();
   saveDailyChallenges();
   saveSelectedSnakeStyle();
+  saveTournamentProgress();
 
   EEPROM.update(
     EEPROM_WORLD_ADDRESS,
@@ -7118,7 +7473,7 @@ void loop() {
   else if (state == MODE_SELECT) {
     updateMenuSelection(
       modeSelection,
-      3,
+      4,
       modeJoystickReady
     );
 
@@ -7139,6 +7494,9 @@ void loop() {
       }
       else if (modeSelection == 2) {
         startGameMode(ENDLESS_MODE);
+      }
+      else if (modeSelection == 3) {
+        startTournamentRound();
       }
       else {
         startSelection = 0;
@@ -7856,6 +8214,11 @@ void loop() {
       else if (collision && !practiceMode) {
         playCrashAnimation();
 
+        if (gameMode == TOURNAMENT_MODE) {
+          failTournamentRound();
+          return;
+        }
+
         resultAnimationFrame = 0;
         resultAnimationTimer = millis();
 
@@ -7884,6 +8247,16 @@ void loop() {
         }
 
         processFoodScore();
+
+        // Champion Tournament clears at 10 run points.
+        // One cleared round awards exactly 10 JRP in completeTournamentRound().
+        if (
+          gameMode == TOURNAMENT_MODE &&
+          score >= TOURNAMENT_TARGET_SCORE
+        ) {
+          completeTournamentRound();
+          return;
+        }
 
         if (
           gameMode == WORLD_MODE &&
@@ -7952,7 +8325,9 @@ void loop() {
       (returnState == TUTORIAL);
 
     int maximumPauseSelection =
-      (inTutorial || (inGame && practiceMode))
+      (inTutorial ||
+       (inGame && practiceMode) ||
+       (inGame && gameMode == TOURNAMENT_MODE))
       ? 1
       : 2;
 
@@ -8224,6 +8599,36 @@ void loop() {
       startJoystickReady = true;
 
       state = START;
+    }
+  }
+
+  // CHAMPION TOURNAMENT RESULT
+  else if (state == TOURNAMENT_RESULT) {
+    updateMenuSelection(
+      tournamentResultSelection,
+      1,
+      tournamentResultJoystickReady
+    );
+
+    drawTournamentResultScreen(currentButtonState);
+
+    if (buttonReleased) {
+      if (tournamentResultSelection == 0) {
+        startTournamentRound();
+      }
+      else {
+        // Quitting is not a failed round and carries no JRP penalty.
+        gameMode = NORMAL_MODE;
+        practiceMode = false;
+
+        startSelection = 0;
+        startJoystickReady = true;
+
+        modeSelection = 0;
+        modeJoystickReady = true;
+
+        state = START;
+      }
     }
   }
 }
