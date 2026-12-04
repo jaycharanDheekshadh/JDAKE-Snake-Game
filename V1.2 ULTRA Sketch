@@ -1,7 +1,7 @@
 //========================================================================================================================
 //                                             JDAKE SNAKE GAME                                                          |
 //                                            Version V1.2 ULTRA                                                         |
-//                                  Ranked changes + New Gamemodes and rewards                                           |
+//                                Ranked changes + New Boss rush gamemode and rewards                                    |
 //                                    Contains Arduino MEGA, OLED, Joystick                                              |
 //Connections:                                                                                                           |
 //OLED- GND-GND, VDD-3.3V, SCK-Pin 21(SCL),SDA-Pin 20(SDA)                                                               |
