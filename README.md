@@ -65,7 +65,7 @@ To enter ranked click Start run and click Champian Tour, have fun and rankup to 
 ## 📦 Versions
 
 *V1.1 ULTRA,*
-*V1.2 ULTRA(Working on it)*
+*V1.2 ULTRA*
 
 
 
