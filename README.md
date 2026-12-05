@@ -20,6 +20,7 @@ Welcome to JDAKE Snake Game! A feature-packed Snake game built using Arduino Meg
 - Tutorial and settings menus
 - Up to 6 Accounts
 - Ranking system
+- 5 Game modes
 
 ## 🔧 Hardware Required
 
