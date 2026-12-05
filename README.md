@@ -60,7 +60,7 @@ This game also uses Accounts. Up to 6 accounts can be added each having differen
 
 ## 🎉 Ranked
 
-To enter ranked click Start run and click Champian Tour, have fun and rankup to Archnemesis!
+To enter ranked click Start run and click Champian Tour, have fun and rankup to ARCHNEMESIS!
 
 ## 📦 Versions
 
