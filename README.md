@@ -4,7 +4,6 @@
 
 
 
-
 Welcome to JDAKE Snake Game! A feature-packed Snake game built using Arduino Mega 2560, an OLED display, and a joystick. Any bugs to Issues section
 
 ## 🎮 Features
