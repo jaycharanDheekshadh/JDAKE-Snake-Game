@@ -65,7 +65,7 @@ To enter ranked click Start run and click Champian Tour, have fun and rankup to 
 
 *V1.1 ULTRA,*
 *V1.2 ULTRA,*
-*V1.3 SZN-2 releasing in Dec 7 2026*
+*V1.3 SZN-2 releasing in Dec 6 2026*
 
 
 
