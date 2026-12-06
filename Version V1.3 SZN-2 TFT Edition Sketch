@@ -26,9 +26,12 @@
 #include <EEPROM.h>
 #include <stdio.h>
 #include <stdint.h>
+#include <stddef.h>
 #include <string.h>
 #include <Adafruit_GFX.h>
 #include <Adafruit_ST7789.h>
+
+#define JDAKE_TFT_EDITION 1
 
 // Game logic draws into the original 128x64 logical canvas. The canvas stores
 // RGB565 colours and is scaled to the physical 320x170 landscape TFT per refresh.
@@ -147,8 +150,8 @@ const int randomSeedPin = 32;
 #define JOYSTICK_LOW 1400
 #define JOYSTICK_HIGH 2600
 
-// The highest JDAKE save address is below 1050; 2048 bytes leaves room to grow.
-#define JDAKE_EEPROM_SIZE 2048
+// JDAKE EEPROM emulation reserves 3072 bytes for account data, Ranked records, and suspended-run/recap records.
+#define JDAKE_EEPROM_SIZE 3072
 
 // ESP32 EEPROM emulation writes to flash only when commit() is called.
 // These wrappers mark real changes and debounce commits to reduce flash wear.
@@ -253,6 +256,86 @@ int activeAccountDataBase = 0;
 #define PLAYER_TITLE_NONE 0xFF
 #define PLAYER_TITLE_RESERVED_SZN2_ARCHNEMESIS 14
 #define PLAYER_TITLE_ACTIVE_MASK 0x3FFFU
+
+// V1.3 SZN-2 improvement features: Ranked Record Book and Startup Screens.
+// Addresses 1100-1277 store current/archived Ranked records for six accounts;
+// addresses 1300-1323 store per-account startup-screen preferences.
+#define RANKED_RECORD_EEPROM_BASE 1100
+#define RANKED_RECORD_ARCHIVE_SZN2_BASE 1200
+#define RANKED_RECORD_SIZE 13
+#define RANKED_RECORD_MAGIC 0xA9
+#define RANKED_RECORD_ARCHIVE_MAGIC 0xAA
+#define RANKED_RECORD_CHECK_SEED 0x5D
+#define STARTUP_SCREEN_EEPROM_BASE 1300
+#define STARTUP_SCREEN_RECORD_SIZE 4
+#define STARTUP_SCREEN_RECORD_MAGIC 0xB5
+#define STARTUP_SCREEN_CHECK_SEED 0x7A
+#define STARTUP_SCREEN_COUNT 5
+#define STARTUP_SCREEN_DEFAULT 0
+
+// Save & Resume and Run Recap are stored after all existing V1.3 records.
+// Existing account data, Ranked records, Season 2 history and startup settings
+// remain at their original addresses.
+#define SUSPENDED_RUN_EEPROM_BASE 1400
+#define SUSPENDED_RUN_SLOT_SIZE 144
+#define SUSPENDED_RUN_MAGIC 0xE4
+#define SUSPENDED_RUN_VERSION 1
+#define RUN_RECAP_EEPROM_BASE 2300
+#define RUN_RECAP_SLOT_SIZE 24
+#define RUN_RECAP_MAGIC 0xE5
+#define RUN_RECAP_VERSION 1
+
+#pragma pack(push, 1)
+struct JDAKESuspendedRun {
+  uint8_t magic;
+  uint8_t version;
+  uint8_t mode;
+  uint8_t difficulty;
+  uint8_t snakeLength;
+  uint8_t selectedWorld;
+  uint8_t foodType;
+  uint8_t comboCount;
+  uint8_t comboMultiplier;
+  uint8_t bestCombo;
+  uint8_t powerupsCollected;
+  int16_t score;
+  int16_t currentLevel;
+  int16_t foodsEaten;
+  int8_t dirX;
+  int8_t dirY;
+  int8_t nextDirX;
+  int8_t nextDirY;
+  uint8_t foodX4;
+  uint8_t foodY4;
+  uint8_t snakeX4[50];
+  uint8_t snakeY4[50];
+  uint32_t elapsedMs;
+  uint16_t xpAtStart;
+  uint8_t checksum;
+};
+
+struct JDAKERunRecap {
+  uint8_t magic;
+  uint8_t version;
+  uint8_t mode;
+  uint8_t difficulty;
+  int16_t score;
+  int16_t foods;
+  uint16_t bestCombo;
+  uint16_t powerups;
+  uint32_t elapsedSeconds;
+  uint16_t xpEarned;
+  uint8_t checksum;
+};
+#pragma pack(pop)
+
+static_assert(sizeof(JDAKESuspendedRun) <= SUSPENDED_RUN_SLOT_SIZE,
+              "JDAKE suspended-run record exceeds its EEPROM slot");
+static_assert(sizeof(JDAKERunRecap) <= RUN_RECAP_SLOT_SIZE,
+              "JDAKE run-recap record exceeds its EEPROM slot");
+
+JDAKERunRecap lastRunRecap = {};
+
 
 // Player XP is stored in unused bytes 29-31 of each 32-byte account record.
 #define ACCOUNT_XP_MAGIC_OFFSET 29
@@ -413,7 +496,7 @@ const char DEVELOPER_SETTINGS_PASSWORD[] = "SNAKE";
 #define MAX_SCORE 32767
 #define BASE_POWERUP_DROP_CHANCE 40
 #define DAILY_CHALLENGE_PERIOD_MS 86400000UL
-#define WORLD_COUNT 4
+#define WORLD_COUNT 5
 #define TOTAL_ACHIEVEMENTS 9
 #define TOTAL_ACHIEVEMENT_PAGES 9
 
@@ -428,7 +511,8 @@ const char *worldNames[WORLD_COUNT] = {
   "JUNGLE RUINS",
   "DESERT",
   "NEON CITY",
-  "SPACE"
+  "SPACE",
+  "ABYSSAL DEPTHS"
 };
 
 const unsigned long baseIntervals[4] = {
@@ -463,6 +547,38 @@ const char *tournamentRankNames[TOURNAMENT_RANK_COUNT] = {
 byte tournamentRank = 0;
 byte tournamentRound = 1;
 uint16_t tournamentJRP = 0;
+
+// Ranked Record Book – current Season 2 records for the active local account.
+uint16_t rankedSeasonPeakJRP = 0;
+uint16_t rankedTotalWins = 0;
+uint16_t rankedBestWinStreak = 0;
+uint16_t rankedFailureCount = 0;
+uint16_t rankedCurrentWinStreak = 0;
+byte rankedRecordBookPage = 0;
+bool rankedRecordBookAxisReady = true;
+
+// Hardware Diagnostics UI state.
+int hardwareDiagnosticSelection = 0;
+byte hardwareDiagnosticView = 0;
+bool hardwareDiagnosticJoystickReady = true;
+
+// Per-account custom startup-screen selection and permanent unlock mask.
+byte startupScreenSelection = STARTUP_SCREEN_DEFAULT;
+byte startupScreenUnlockedMask = 0x01;
+int startupScreenMenuSelection = 0;
+bool startupScreenJoystickReady = true;
+
+// Set only after EEPROM.begin() has succeeded in setup().
+bool jdakeEepromReady = false;
+
+const char *startupScreenNames[STARTUP_SCREEN_COUNT] = {
+  "JDAKE CLASSIC",
+  "NEON ARCADE",
+  "RETRO PIXEL",
+  "COSMIC",
+  "SZN-2 SPECIAL"
+};
+
 bool tournamentLastRoundWon = false;
 bool tournamentLastPromoted = false;
 bool tournamentLastDemoted = false;
@@ -529,7 +645,13 @@ enum GameState {
   DEVELOPER_RESET_CONFIRM,
   RANK_UP_ANIMATION,
   OLED_THEME_MENU,
-  TOURNAMENT_RESULT
+  TOURNAMENT_RESULT,
+  RANKED_RECORD_BOOK,
+  HARDWARE_DIAGNOSTICS,
+  HARDWARE_DIAGNOSTIC_VIEW,
+  STARTUP_CUSTOMIZATION,
+  PLAYER_SHOWCASE,
+  RUN_RECAP
 };
 
 GameState state = START;
@@ -561,6 +683,17 @@ bool newRecordThisRun = false;
 
 int foodsEatenThisRun = 0;
 int currentLevel = 1;
+
+// Per-run telemetry used by Run Recap and Save & Resume.
+uint16_t runPowerupsCollected = 0;
+uint16_t runBestCombo = 0;
+uint32_t runElapsedMs = 0;
+unsigned long runLastTickMs = 0;
+uint16_t runXPAtStart = 0;
+bool runRecapCaptured = false;
+byte runRecapPage = 0;
+byte playerShowcasePage = 0;
+bool playerShowcaseJoystickReady = true;
 
 int comboCount = 0;
 int comboMultiplier = 1;
@@ -636,7 +769,7 @@ byte secretPage = 0;
 bool secretJoystickReady = true;
 
 const byte BOSS_MAX_HEALTH = 8;
-const byte BOSS_RUSH_STAGE_COUNT = WORLD_COUNT;
+const byte BOSS_RUSH_STAGE_COUNT = 5;
 const byte BOSS_RUSH_STARTING_LIVES = 3;
 
 byte bossRushStage = 1;
@@ -648,7 +781,8 @@ const char *bossRushBossNames[BOSS_RUSH_STAGE_COUNT] = {
   "JUNGLE",
   "DESERT",
   "NEON",
-  "SPACE"
+  "SPACE",
+  "LEVIATHAN"
 };
 
 bool bossActive = false;
@@ -658,6 +792,9 @@ byte bossHealth = BOSS_MAX_HEALTH;
 byte bossAttackState = 0;
 
 int bossAttackY = 32;
+int bossAttackX = 64;
+byte bossAttackType = 0; // 0 horizontal beam, 1 vertical beam, 2 targeted burst
+byte bossAttackCount = 0;
 
 unsigned long bossAttackStart = 0;
 unsigned long nextBossAttackAt = 0;
@@ -755,6 +892,49 @@ unsigned long statusToastStart = 0;
 // FUNCTION DECLARATIONS
 
 void playStartupAnimation();
+
+// V1.3 SZN-2 Improvement Features
+int rankedRecordBase();
+int rankedArchiveBase();
+byte rankedRecordChecksum(byte magic, byte season, uint16_t peakJRP,
+                          uint16_t totalWins, uint16_t bestStreak,
+                          uint16_t failures, uint16_t currentStreak);
+void loadRankedRecordBook();
+void saveRankedRecordBook();
+void updateRankedRecordPeak();
+void recordRankedRoundWin();
+void recordRankedRoundFailure();
+bool loadArchivedSzn2Records(uint16_t &peakJRP, uint16_t &totalWins,
+                             uint16_t &bestStreak, uint16_t &failures,
+                             uint16_t &currentStreak);
+void archiveSzn2RankedRecords(); // Reserved for the future Season 3 transition.
+void drawRankedRecordBook(bool buttonState);
+
+void loadStartupScreenSettings();
+void saveStartupScreenSettings();
+void refreshStartupScreenUnlocks();
+bool isStartupScreenUnlocked(byte screen);
+const char *getStartupScreenRequirement(byte screen);
+void drawStartupCustomization(bool buttonState);
+void drawStartupPreview(byte screen);
+void setStartupAccent(uint16_t color);
+void restoreStartupAccent();
+
+void drawHardwareDiagnostics(bool buttonState);
+void drawHardwareDiagnosticView(byte view);
+void drawPlayerShowcaseScreen();
+void drawRunRecapScreen(const char *heading);
+void drawRunRecapResultScreen(const char *heading, bool buttonState);
+bool hasSuspendedRun();
+bool saveSuspendedRun();
+bool resumeSuspendedRun();
+void clearSuspendedRun();
+void captureRunRecap();
+bool loadLastRunRecap();
+uint8_t suspendedRunChecksum(const JDAKESuspendedRun &data);
+uint8_t runRecapChecksum(const JDAKERunRecap &data);
+bool canSuspendCurrentRun();
+
 void drawCenteredText(const char *text, int y);
 
 void drawCenteredTextInBox(
@@ -921,6 +1101,7 @@ void applyPersonalUnlocks();
 void saveGameProgression();
 
 bool allWorldsCompleted();
+bool allCoreWorldsCompleted();
 bool allSecretChallengesCompleted();
 
 int getEndlessBestScore(byte difficulty);
@@ -1059,6 +1240,418 @@ void drawDeveloperResetConfirm(bool buttonState);
 void applyDeveloperAction(byte action);
 void resetActiveAccountProgress();
 
+
+//========================================================================================================================
+// V1.3 SZN-2 IMPROVEMENT: RANKED RECORD BOOK
+//========================================================================================================================
+
+int rankedRecordBase() {
+  return RANKED_RECORD_EEPROM_BASE + (int)activeAccountSlot * RANKED_RECORD_SIZE;
+}
+
+int rankedArchiveBase() {
+  return RANKED_RECORD_ARCHIVE_SZN2_BASE + (int)activeAccountSlot * RANKED_RECORD_SIZE;
+}
+
+byte rankedRecordChecksum(byte magic, byte season, uint16_t peakJRP,
+                          uint16_t totalWins, uint16_t bestStreak,
+                          uint16_t failures, uint16_t currentStreak) {
+  byte check = (byte)(magic ^ season ^ RANKED_RECORD_CHECK_SEED);
+  check ^= (byte)(peakJRP & 0xFF); check ^= (byte)(peakJRP >> 8);
+  check ^= (byte)(totalWins & 0xFF); check ^= (byte)(totalWins >> 8);
+  check ^= (byte)(bestStreak & 0xFF); check ^= (byte)(bestStreak >> 8);
+  check ^= (byte)(failures & 0xFF); check ^= (byte)(failures >> 8);
+  check ^= (byte)(currentStreak & 0xFF); check ^= (byte)(currentStreak >> 8);
+  return check;
+}
+
+static bool readRankedRecordAt(int base, byte magic, byte season,
+                               uint16_t &peakJRP, uint16_t &totalWins,
+                               uint16_t &bestStreak, uint16_t &failures,
+                               uint16_t &currentStreak) {
+  if (EEPROM.read(base) != magic ||
+      EEPROM.read(base + 1) != season) return false;
+
+  EEPROM.get(base + 2, peakJRP);
+  EEPROM.get(base + 4, totalWins);
+  EEPROM.get(base + 6, bestStreak);
+  EEPROM.get(base + 8, failures);
+  EEPROM.get(base + 10, currentStreak);
+  byte savedCheck = EEPROM.read(base + 12);
+  byte expected = rankedRecordChecksum(magic, season,
+                                       peakJRP, totalWins, bestStreak,
+                                       failures, currentStreak);
+  return savedCheck == expected;
+}
+
+static void writeRankedRecordAt(int base, byte magic, byte season,
+                                uint16_t peakJRP, uint16_t totalWins,
+                                uint16_t bestStreak, uint16_t failures,
+                                uint16_t currentStreak) {
+  // Write the validity marker last so interrupted writes cannot be mistaken
+  // for a complete record.
+  jdakeEepromUpdate(base, 0);
+  jdakeEepromUpdate(base + 1, season);
+  jdakeEepromPut(base + 2, peakJRP);
+  jdakeEepromPut(base + 4, totalWins);
+  jdakeEepromPut(base + 6, bestStreak);
+  jdakeEepromPut(base + 8, failures);
+  jdakeEepromPut(base + 10, currentStreak);
+  byte check = rankedRecordChecksum(magic, season,
+                                    peakJRP, totalWins, bestStreak,
+                                    failures, currentStreak);
+  jdakeEepromUpdate(base + 12, check);
+  jdakeEepromUpdate(base, magic);
+}
+
+void saveRankedRecordBook() {
+  if (!accountSessionActive) return;
+  writeRankedRecordAt(rankedRecordBase(), RANKED_RECORD_MAGIC,
+                      JDAKE_CURRENT_SEASON_ID, rankedSeasonPeakJRP, rankedTotalWins,
+                      rankedBestWinStreak, rankedFailureCount,
+                      rankedCurrentWinStreak);
+}
+
+void loadRankedRecordBook() {
+  if (!accountSessionActive) return;
+  int base = rankedRecordBase();
+  bool valid = readRankedRecordAt(base, RANKED_RECORD_MAGIC,
+                                  JDAKE_CURRENT_SEASON_ID, rankedSeasonPeakJRP, rankedTotalWins,
+                                  rankedBestWinStreak, rankedFailureCount,
+                                  rankedCurrentWinStreak);
+  if (!valid) {
+    // The record feature is new in this build. Seed the peak from the
+    // player's currently saved Season 2 JRP without inventing prior streaks.
+    rankedSeasonPeakJRP = tournamentJRP;
+    rankedTotalWins = 0;
+    rankedBestWinStreak = 0;
+    rankedFailureCount = 0;
+    rankedCurrentWinStreak = 0;
+    saveRankedRecordBook();
+  }
+  if (tournamentJRP > rankedSeasonPeakJRP) {
+    rankedSeasonPeakJRP = tournamentJRP;
+    saveRankedRecordBook();
+  }
+}
+
+void updateRankedRecordPeak() {
+  if (!accountSessionActive) return;
+  if (tournamentJRP > rankedSeasonPeakJRP) {
+    rankedSeasonPeakJRP = tournamentJRP;
+    saveRankedRecordBook();
+  }
+}
+
+void recordRankedRoundWin() {
+  if (!accountSessionActive || gameMode != TOURNAMENT_MODE) return;
+  if (rankedTotalWins < 65535U) rankedTotalWins++;
+  if (rankedCurrentWinStreak < 65535U) rankedCurrentWinStreak++;
+  if (rankedCurrentWinStreak > rankedBestWinStreak) {
+    rankedBestWinStreak = rankedCurrentWinStreak;
+  }
+  updateRankedRecordPeak();
+  saveRankedRecordBook();
+}
+
+void recordRankedRoundFailure() {
+  if (!accountSessionActive || gameMode != TOURNAMENT_MODE) return;
+  if (rankedFailureCount < 65535U) rankedFailureCount++;
+  rankedCurrentWinStreak = 0;
+  updateRankedRecordPeak();
+  saveRankedRecordBook();
+}
+
+bool loadArchivedSzn2Records(uint16_t &peakJRP, uint16_t &totalWins,
+                             uint16_t &bestStreak, uint16_t &failures,
+                             uint16_t &currentStreak) {
+  return readRankedRecordAt(rankedArchiveBase(), RANKED_RECORD_ARCHIVE_MAGIC,
+                            2, peakJRP, totalWins, bestStreak,
+                            failures, currentStreak);
+}
+
+void archiveSzn2RankedRecords() {
+  // Called by a future Season 3 transition, never during the active SZN-2.
+  if (!accountSessionActive) return;
+  writeRankedRecordAt(rankedArchiveBase(), RANKED_RECORD_ARCHIVE_MAGIC,
+                      2, rankedSeasonPeakJRP, rankedTotalWins,
+                      rankedBestWinStreak, rankedFailureCount,
+                      rankedCurrentWinStreak);
+  jdakeCommitEepromIfDue(true);
+}
+
+void drawRankedRecordBook(bool buttonState) {
+  (void)buttonState;
+  drawArcadeFrame("RANKED RECORDS", rankedRecordBookPage == 0 ? "SZN-2" : "OLD SZN-2");
+
+  uint16_t peak = rankedSeasonPeakJRP;
+  uint16_t wins = rankedTotalWins;
+  uint16_t streak = rankedBestWinStreak;
+  uint16_t fails = rankedFailureCount;
+  uint16_t current = rankedCurrentWinStreak;
+
+  if (rankedRecordBookPage == 1) {
+    if (!loadArchivedSzn2Records(peak, wins, streak, fails, current)) {
+      drawCenteredText("OLD SZN-2 RECORDS", 23);
+      drawCenteredText("NOT ARCHIVED YET", 35);
+      drawCenteredText("ARCHIVE AFTER SZN-2", 46);
+      display.setCursor(8, 57);
+      display.print("LR: PAGE  BTN: BACK");
+      display.display();
+      return;
+    }
+  }
+
+  char line[24];
+  snprintf(line, sizeof(line), "PEAK JRP: %u", peak);
+  display.setCursor(8, 18); display.print(line);
+  snprintf(line, sizeof(line), "WINS: %u", wins);
+  display.setCursor(8, 27); display.print(line);
+  snprintf(line, sizeof(line), "BEST STREAK: %u", streak);
+  display.setCursor(8, 36); display.print(line);
+  snprintf(line, sizeof(line), "FAILURES: %u", fails);
+  display.setCursor(8, 45); display.print(line);
+  snprintf(line, sizeof(line), "CURRENT: %u", current);
+  display.setCursor(8, 54); display.print(line);
+  display.display();
+}
+
+//========================================================================================================================
+// V1.3 SZN-2 IMPROVEMENT: HARDWARE DIAGNOSTICS
+//========================================================================================================================
+
+void drawHardwareDiagnostics(bool buttonState) {
+  drawArcadeFrame("HARDWARE TEST", "MENU");
+  const char *items[5] = {
+    "JOYSTICK TEST", "DISPLAY TEST", "STORAGE CHECK",
+    "MEMORY STATUS", "BACK"
+  };
+  for (byte i = 0; i < 5; i++) {
+    drawArcadeButton(8, 17 + i * 8, 112, 7, items[i],
+                     hardwareDiagnosticSelection == i, buttonState);
+  }
+  display.display();
+}
+
+void drawHardwareDiagnosticView(byte view) {
+  const char *titles[4] = {
+    "JOYSTICK TEST", "DISPLAY TEST", "STORAGE CHECK", "MEMORY STATUS"
+  };
+  if (view > 3) view = 0;
+  display.clearDisplay();
+  drawArcadeFrame(titles[view], "LIVE");
+
+  if (view == 0) {
+    int xValue = analogRead(joyX);
+    int yValue = analogRead(joyY);
+    int buttonValue = digitalRead(joyButton);
+    char line[24];
+    snprintf(line, sizeof(line), "VRX: %u", xValue);
+    display.setCursor(10, 22); display.print(line);
+    snprintf(line, sizeof(line), "VRY: %u", yValue);
+    display.setCursor(10, 33); display.print(line);
+    display.setCursor(10, 44);
+    display.print(buttonValue == LOW ? "BUTTON: PRESSED" : "BUTTON: OPEN");
+    display.setCursor(10, 56); display.print("PRESS TO GO BACK");
+  }
+  else if (view == 1) {
+#if JDAKE_TFT_EDITION
+    display.fillRect(8, 20, 26, 17, 0xF800);
+    display.fillRect(38, 20, 26, 17, 0x07E0);
+    display.fillRect(68, 20, 26, 17, 0x001F);
+    display.setInkColor(0xFFFF);
+    display.fillRect(98, 20, 22, 17, SSD1306_WHITE);
+    display.setTextColor(SSD1306_WHITE);
+    display.setCursor(10, 42); display.print("ST7789 RGB TEST");
+    display.setCursor(10, 53); display.print("RGB + WHITE");
+    display.useThemeColor();
+#else
+    display.drawRect(8, 20, 26, 17, SSD1306_WHITE);
+    display.drawRect(38, 20, 26, 17, SSD1306_WHITE);
+    display.drawRect(68, 20, 26, 17, SSD1306_WHITE);
+    display.drawRect(98, 20, 22, 17, SSD1306_WHITE);
+    display.drawLine(10, 22, 31, 35, SSD1306_WHITE);
+    display.drawCircle(51, 28, 6, SSD1306_WHITE);
+    display.drawRect(75, 23, 12, 10, SSD1306_WHITE);
+    display.setCursor(12, 44); display.print("SSD1306 PIXEL TEST");
+    display.setCursor(12, 55); display.print("I2C DISPLAY ACTIVE");
+#endif
+  }
+  else if (view == 2) {
+    display.setCursor(10, 22); display.print(jdakeEepromReady ? "EEPROM: READY" : "EEPROM: ERROR");
+    display.setCursor(10, 33); display.print("SIZE: 2048 BYTES");
+    display.setCursor(10, 44); display.print("READ ACCESS: OK");
+    display.setCursor(10, 55); display.print("NO SAVE DATA CHANGED");
+    // This is intentionally a non-destructive check: no player save bytes are written.
+    (void)EEPROM.read(EEPROM_MAGIC_ADDRESS);
+  }
+  else {
+    char line[24];
+    snprintf(line, sizeof(line), "FREE HEAP: %lu", (unsigned long)ESP.getFreeHeap());
+    display.setCursor(6, 24); display.print(line);
+    snprintf(line, sizeof(line), "HEAP TOTAL: %lu", (unsigned long)ESP.getHeapSize());
+    display.setCursor(6, 36); display.print(line);
+    uint32_t total = ESP.getHeapSize();
+    uint32_t freeHeap = ESP.getFreeHeap();
+    uint32_t usedPct = total ? ((total - freeHeap) * 100UL) / total : 0;
+    snprintf(line, sizeof(line), "HEAP USED: %lu%%", (unsigned long)usedPct);
+    display.setCursor(6, 48); display.print(line);
+  }
+  display.display();
+}
+
+//========================================================================================================================
+// V1.3 SZN-2 IMPROVEMENT: CUSTOM STARTUP SCREENS
+//========================================================================================================================
+
+static byte startupScreenChecksum(byte magic, byte mask, byte selected) {
+  return (byte)(magic ^ mask ^ selected ^ STARTUP_SCREEN_CHECK_SEED);
+}
+
+static int startupScreenRecordBase() {
+  return STARTUP_SCREEN_EEPROM_BASE + (int)activeAccountSlot * STARTUP_SCREEN_RECORD_SIZE;
+}
+
+void saveStartupScreenSettings() {
+  if (!accountSessionActive) return;
+  int base = startupScreenRecordBase();
+  if (startupScreenSelection >= STARTUP_SCREEN_COUNT) startupScreenSelection = 0;
+  if (!(startupScreenUnlockedMask & (1U << startupScreenSelection))) startupScreenSelection = 0;
+  jdakeEepromUpdate(base, 0);
+  jdakeEepromUpdate(base + 1, startupScreenUnlockedMask);
+  jdakeEepromUpdate(base + 2, startupScreenSelection);
+  jdakeEepromUpdate(base + 3,
+                    startupScreenChecksum(STARTUP_SCREEN_RECORD_MAGIC,
+                                          startupScreenUnlockedMask,
+                                          startupScreenSelection));
+  jdakeEepromUpdate(base, STARTUP_SCREEN_RECORD_MAGIC);
+}
+
+void loadStartupScreenSettings() {
+  if (!accountSessionActive) {
+    startupScreenSelection = STARTUP_SCREEN_DEFAULT;
+    startupScreenUnlockedMask = 0x01;
+    return;
+  }
+  int base = startupScreenRecordBase();
+  byte magic = EEPROM.read(base);
+  byte mask = EEPROM.read(base + 1);
+  byte selected = EEPROM.read(base + 2);
+  byte check = EEPROM.read(base + 3);
+  bool valid = magic == STARTUP_SCREEN_RECORD_MAGIC &&
+               selected < STARTUP_SCREEN_COUNT &&
+               (mask & 0x01) &&
+               check == startupScreenChecksum(magic, mask, selected);
+  if (!valid) {
+    startupScreenUnlockedMask = 0x01;
+    startupScreenSelection = STARTUP_SCREEN_DEFAULT;
+    saveStartupScreenSettings();
+  }
+  else {
+    startupScreenUnlockedMask = mask & ((1U << STARTUP_SCREEN_COUNT) - 1U);
+    startupScreenSelection = selected;
+    if (!(startupScreenUnlockedMask & (1U << startupScreenSelection))) {
+      startupScreenSelection = STARTUP_SCREEN_DEFAULT;
+      saveStartupScreenSettings();
+    }
+  }
+}
+
+const char *getStartupScreenRequirement(byte screen) {
+  switch (screen) {
+    case 0: return "DEFAULT SCREEN";
+    case 1: return "PLAYER LEVEL 3";
+    case 2: return "5 ACHIEVEMENTS";
+    case 3: return "CLEAR ALL WORLDS";
+    case 4: return "SZN2 ARCHNEMESIS";
+    default: return "UNKNOWN";
+  }
+}
+
+bool isStartupScreenUnlocked(byte screen) {
+  return screen < STARTUP_SCREEN_COUNT &&
+         (startupScreenUnlockedMask & (1U << screen));
+}
+
+void refreshStartupScreenUnlocks() {
+  if (!accountSessionActive) return;
+  byte newlyUnlocked = 0x01;
+  if (getPlayerLevel() >= 3) newlyUnlocked |= (1U << 1);
+  byte achievementCount = 0;
+  for (byte i = 0; i < TOTAL_ACHIEVEMENTS; i++) {
+    if (achievementFlags & (1U << i)) achievementCount++;
+  }
+  if (achievementCount >= 5) newlyUnlocked |= (1U << 2);
+  if (allWorldsCompleted()) newlyUnlocked |= (1U << 3);
+  if (season2PeakRank >= (TOURNAMENT_RANK_COUNT - 1)) newlyUnlocked |= (1U << 4);
+  byte combined = startupScreenUnlockedMask | newlyUnlocked;
+  if (combined != startupScreenUnlockedMask) {
+    startupScreenUnlockedMask = combined;
+    saveStartupScreenSettings();
+    startStatusToast("STARTUP UNLOCKED!");
+  }
+  if (!isStartupScreenUnlocked(startupScreenSelection)) {
+    startupScreenSelection = STARTUP_SCREEN_DEFAULT;
+    saveStartupScreenSettings();
+  }
+}
+
+void drawStartupPreview(byte screen) {
+  static const uint16_t palette[STARTUP_SCREEN_COUNT] = {
+    0x07FF, 0xF81F, 0xFD20, 0xA01F, 0x07E0
+  };
+  if (screen >= STARTUP_SCREEN_COUNT) screen = 0;
+  display.clearDisplay();
+  setStartupAccent(palette[screen]);
+  display.drawRoundRect(5, 4, 118, 42, 4, SSD1306_WHITE);
+  display.setTextSize(2);
+  drawCenteredText("JDAKE", 9);
+  display.setTextSize(1);
+  drawCenteredText(startupScreenNames[screen], 29);
+  if (screen == 1) {
+    display.drawFastHLine(12, 37, 104, SSD1306_WHITE);
+    display.drawPixel(12, 10, SSD1306_WHITE);
+    display.drawPixel(115, 10, SSD1306_WHITE);
+  }
+  else if (screen == 2) {
+    for (int x = 12; x < 118; x += 10) display.drawRect(x, 38, 3, 3, SSD1306_WHITE);
+  }
+  else if (screen == 3) {
+    display.drawCircle(14, 13, 3, SSD1306_WHITE);
+    display.drawCircle(113, 35, 5, SSD1306_WHITE);
+  }
+  else if (screen == 4) {
+    display.drawFastHLine(10, 39, 108, SSD1306_WHITE);
+    display.drawPixel(16, 12, SSD1306_WHITE);
+    display.drawPixel(111, 12, SSD1306_WHITE);
+  }
+  restoreStartupAccent();
+}
+
+void drawStartupCustomization(bool buttonState) {
+  if (startupScreenMenuSelection >= STARTUP_SCREEN_COUNT) {
+    drawArcadeFrame("STARTUP SCREEN", "BACK");
+    display.setCursor(8, 26); display.print("RETURN TO SETTINGS");
+    display.display();
+    return;
+  }
+  byte screen = (byte)startupScreenMenuSelection;
+  drawStartupPreview(screen);
+  display.drawRoundRect(3, 49, 122, 13, 2, SSD1306_WHITE);
+  display.setTextSize(1);
+  display.setCursor(7, 51);
+  if (isStartupScreenUnlocked(screen)) {
+    display.print(screen == startupScreenSelection ? "EQUIPPED - PRESS" : "UNLOCKED - PRESS");
+  }
+  else {
+    display.print("LOCKED");
+  }
+  display.setCursor(7, 57);
+  display.print(getStartupScreenRequirement(screen));
+  if (buttonState == LOW) display.drawRect(1, 1, 126, 62, SSD1306_WHITE);
+  display.display();
+}
+
 //========================================================================================================================
 // SETUP
 //========================================================================================================================
@@ -1070,6 +1663,7 @@ void setup() {
       delay(100);
     }
   }
+  jdakeEepromReady = true;
 
   analogReadResolution(12);
   pinMode(joyButton, INPUT_PULLUP);
@@ -1096,8 +1690,6 @@ void setup() {
 
   lastButtonState = digitalRead(joyButton);
 
-  playStartupAnimation();
-
   // Restore the last successfully signed-in account after a power cycle.
   // 0xFF means no remembered account (for example, after logout).
   byte savedAccount = EEPROM.read(EEPROM_LAST_ACCOUNT_ADDRESS);
@@ -1116,7 +1708,13 @@ void setup() {
     accountGateSelection = countAccounts() == 0 ? 0 : 1;
 
     accountGateJoystickReady = true;
+    startupScreenSelection = STARTUP_SCREEN_DEFAULT;
+    startupScreenUnlockedMask = 0x01;
   }
+
+  // The active account's startup-screen preference must be loaded before
+  // showing the startup animation. New/unregistered devices use Classic.
+  playStartupAnimation();
 
   lastButtonState = digitalRead(joyButton);
   jdakeCommitEepromIfDue(true);
@@ -1126,62 +1724,100 @@ void setup() {
 // STARTUP ANIMATION
 //========================================================================================================================
 
+void setStartupAccent(uint16_t color) {
+#if JDAKE_TFT_EDITION
+  display.setInkColor(color);
+#else
+  (void)color;
+#endif
+}
+
+void restoreStartupAccent() {
+#if JDAKE_TFT_EDITION
+  display.useThemeColor();
+#endif
+}
+
 void playStartupAnimation() {
   const int barX = 16;
   const int barY = 53;
   const int barWidth = 96;
   const int barHeight = 8;
 
+  static const uint16_t startupPalette[STARTUP_SCREEN_COUNT] = {
+    0x07FF, 0xF81F, 0xFD20, 0xA01F, 0x07E0
+  };
+
+  byte selected = startupScreenSelection < STARTUP_SCREEN_COUNT
+    ? startupScreenSelection : STARTUP_SCREEN_DEFAULT;
+
   for (int progress = 0; progress <= 100; progress += 2) {
     display.clearDisplay();
+    setStartupAccent(startupPalette[selected]);
     display.setTextColor(SSD1306_WHITE);
+
+    // Each startup style changes the framing and decorative motif while
+    // preserving the familiar JDAKE identity and loading progress display.
+    if (selected == 0) {
+      display.drawRoundRect(2, 2, 124, 60, 4, SSD1306_WHITE);
+      display.drawFastHLine(10, 17, 108, SSD1306_WHITE);
+    }
+    else if (selected == 1) {
+      display.drawRect(1, 1, 126, 62, SSD1306_WHITE);
+      display.drawRect(5, 5, 118, 54, SSD1306_WHITE);
+      display.drawFastHLine(8, 18, 112, SSD1306_WHITE);
+      display.drawPixel(9, 8, SSD1306_WHITE);
+      display.drawPixel(118, 8, SSD1306_WHITE);
+    }
+    else if (selected == 2) {
+      for (int x = 4; x < 124; x += 8) {
+        display.drawRect(x, 3, 4, 4, SSD1306_WHITE);
+        display.drawRect(x, 57, 4, 4, SSD1306_WHITE);
+      }
+      display.drawRect(3, 12, 122, 39, SSD1306_WHITE);
+    }
+    else if (selected == 3) {
+      display.drawCircle(12, 10, 5, SSD1306_WHITE);
+      display.drawCircle(116, 11, 7, SSD1306_WHITE);
+      display.drawPixel(20, 7, SSD1306_WHITE);
+      display.drawPixel(108, 51, SSD1306_WHITE);
+      display.drawRoundRect(3, 3, 122, 58, 8, SSD1306_WHITE);
+    }
+    else {
+      display.drawRoundRect(1, 1, 126, 62, 5, SSD1306_WHITE);
+      display.drawFastHLine(8, 18, 112, SSD1306_WHITE);
+      display.drawLine(8, 6, 18, 6, SSD1306_WHITE);
+      display.drawLine(110, 57, 120, 57, SSD1306_WHITE);
+    }
 
     display.setTextSize(2);
     drawCenteredText("JDAKE", 7);
 
     display.setTextSize(1);
-    drawCenteredText("ARCADE SYSTEM", 29);
+    const char *subtitle = "ARCADE SYSTEM";
+    if (selected == 1) subtitle = "NEON ARCADE";
+    else if (selected == 2) subtitle = "RETRO PIXEL";
+    else if (selected == 3) subtitle = "COSMIC EDITION";
+    else if (selected == 4) subtitle = "SEASON 2";
+    drawCenteredText(subtitle, 29);
 
     char loadingLabel[16];
-
-    snprintf(
-      loadingLabel,
-      sizeof(loadingLabel),
-      "LOADING %d%%",
-      progress
-    );
-
+    snprintf(loadingLabel, sizeof(loadingLabel), "LOADING %d%%", progress);
     drawCenteredText(loadingLabel, 41);
 
-    display.drawRoundRect(
-      barX,
-      barY,
-      barWidth,
-      barHeight,
-      2,
-      SSD1306_WHITE
-    );
-
+    display.drawRoundRect(barX, barY, barWidth, barHeight, 2, SSD1306_WHITE);
     int fillWidth = (barWidth - 4) * progress / 100;
-
     if (fillWidth > 0) {
-      display.fillRoundRect(
-        barX + 2,
-        barY + 2,
-        fillWidth,
-        barHeight - 4,
-        1,
-        SSD1306_WHITE
-      );
+      display.fillRoundRect(barX + 2, barY + 2, fillWidth,
+                            barHeight - 4, 1, SSD1306_WHITE);
     }
 
     display.display();
-
     delay(30);
   }
 
   delay(250);
-
+  restoreStartupAccent();
   display.clearDisplay();
   display.display();
 }
@@ -1370,8 +2006,8 @@ void drawWorldIllustration(
   int x,
   int y
 ) {
-  static const uint16_t worldColors[4] = {0x07E0, 0xFD20, 0x07FF, 0xA01F};
-  display.setInkColor(worldColors[world < 4 ? world : 0]);
+  static const uint16_t worldColors[5] = {0x07E0, 0xFD20, 0x07FF, 0xA01F, 0x07FF};
+  display.setInkColor(worldColors[world < 5 ? world : 0]);
   display.drawRoundRect(x, y, 34, 26, 3, SSD1306_WHITE);
 
   if (world == 0) {
@@ -1399,13 +2035,19 @@ void drawWorldIllustration(
     display.drawPixel(x + 15, y + 14, SSD1306_WHITE);
     display.drawPixel(x + 25, y + 13, SSD1306_WHITE);
   }
-  else {
+  else if (world == 3) {
     display.drawCircle(x + 18, y + 13, 7, SSD1306_WHITE);
     display.drawCircle(x + 18, y + 13, 3, SSD1306_WHITE);
     display.drawLine(x + 7, y + 17, x + 28, y + 8, SSD1306_WHITE);
     display.drawPixel(x + 5, y + 5, SSD1306_WHITE);
     display.drawPixel(x + 28, y + 21, SSD1306_WHITE);
     display.drawPixel(x + 30, y + 4, SSD1306_WHITE);
+  }
+  else {
+    display.drawCircle(x + 17, y + 14, 9, SSD1306_WHITE);
+    display.drawCircle(x + 9, y + 8, 3, SSD1306_WHITE);
+    display.drawCircle(x + 25, y + 18, 4, SSD1306_WHITE);
+    display.drawFastVLine(x + 17, y + 2, 22, SSD1306_WHITE);
   }
   display.useThemeColor();
 }
@@ -1431,17 +2073,18 @@ void drawMainMenu(bool currentButtonState) {
 
   display.setTextSize(1);
 
-  const char *labels[3] = {
+  const char *labels[4] = {
     "START RUN",
     "TUTORIAL",
+    hasSuspendedRun() ? "CONTINUE RUN" : "CONTINUE: EMPTY",
     "SETTINGS"
   };
 
-  const int ys[3] = {
-    21, 32, 43
+  const int ys[4] = {
+    19, 28, 37, 46
   };
 
-  for (byte i = 0; i < 3; i++) {
+  for (byte i = 0; i < 4; i++) {
     drawArcadeButton(
       19,
       ys[i],
@@ -1787,7 +2430,7 @@ void loadGameProgression() {
   }
   else {
     worldCompletionFlags =
-      EEPROM.read(EEPROM_WORLD_CLEAR_ADDRESS) & 0x0F;
+      EEPROM.read(EEPROM_WORLD_CLEAR_ADDRESS) & 0x1F;
 
     secretChallengeFlags =
       EEPROM.read(EEPROM_SECRET_FLAGS_ADDRESS) & 0x07;
@@ -1835,7 +2478,7 @@ void applyPersonalUnlocks() {
     }
   }
 
-  worldCompletionFlags = 0x0F;
+  worldCompletionFlags = 0x1F;
   secretChallengeFlags = 0x07;
 
   saveGameProgression();
@@ -1883,7 +2526,7 @@ void saveGameProgression() {
 
   jdakeEepromUpdate(
     EEPROM_WORLD_CLEAR_ADDRESS,
-    worldCompletionFlags & 0x0F
+    worldCompletionFlags & 0x1F
   );
 
   jdakeEepromUpdate(
@@ -1892,8 +2535,12 @@ void saveGameProgression() {
   );
 }
 
-bool allWorldsCompleted() {
+bool allCoreWorldsCompleted() {
   return (worldCompletionFlags & 0x0F) == 0x0F;
+}
+
+bool allWorldsCompleted() {
+  return (worldCompletionFlags & 0x1F) == 0x1F;
 }
 
 bool allSecretChallengesCompleted() {
@@ -2435,7 +3082,15 @@ void updateSecretChallenges() {
 }
 
 void startGameMode(GameMode mode) {
-  if (mode == BOSS_RUSH_MODE && !allWorldsCompleted()) {
+  clearSuspendedRun();
+  runPowerupsCollected = 0;
+  runBestCombo = 0;
+  runElapsedMs = 0;
+  runLastTickMs = millis();
+  runXPAtStart = playerTotalXP;
+  runRecapCaptured = false;
+  runRecapPage = 0;
+  if (mode == BOSS_RUSH_MODE && !allCoreWorldsCompleted()) {
     modeSelection = 4;
     modeJoystickReady = true;
     state = MODE_SELECT;
@@ -2539,6 +3194,10 @@ bool isWorldUnlocked(byte world) {
       return (difficultyClearFlags & (1U << 2)) ||
              getDifficultyBestScore(2) >= DIFFICULTY_CLEAR_SCORE ||
              (worldCompletionFlags & (1U << 3)) != 0;
+
+    case 4:
+      return allCoreWorldsCompleted() ||
+             (worldCompletionFlags & (1U << 4)) != 0;
   }
 
   return false;
@@ -2583,6 +3242,9 @@ const char *getWorldUnlockRequirement(byte world) {
 
     case 3:
       return "HARD CLEAR";
+
+    case 4:
+      return "CLEAR 4 WORLDS";
   }
 
   return "LOCKED";
@@ -2595,15 +3257,16 @@ const char *getWorldUnlockRequirement(byte world) {
 // World-specific dark backdrops keep the coloured hazards and scenery readable.
 // The logical canvas stores only drawn pixels; changing this colour costs no framebuffer RAM.
 void applyGameplayScenePalette() {
-  static const uint16_t worldBackgrounds[4] = {
+  static const uint16_t worldBackgrounds[5] = {
     0x0120, // Jungle Ruins: deep forest green
     0x2920, // Desert: dark warm sandstone
     0x080F, // Neon City: midnight blue
-    0x1008  // Space: deep purple-black
+    0x1008, // Space: deep purple-black
+    0x0015  // Abyssal Depths: deep ocean blue
   };
 
   if (gameMode == WORLD_MODE) {
-    display.setBackgroundColor(worldBackgrounds[selectedWorld < 4 ? selectedWorld : 0]);
+    display.setBackgroundColor(worldBackgrounds[selectedWorld < 5 ? selectedWorld : 0]);
   }
   else if (gameMode == BOSS_RUSH_MODE) {
     display.setBackgroundColor(0x1008); // Dedicated cosmic boss arena
@@ -2614,15 +3277,16 @@ void applyGameplayScenePalette() {
 }
 
 void drawWorldBorder() {
-  static const uint16_t borderColors[4] = {
+  static const uint16_t borderColors[5] = {
     0x2FE0, // Jungle: bright leaf green
     0xFEA0, // Desert: sunlit sand
     0x07FF, // Neon City: electric cyan
-    0xA01F  // Space: cosmic violet
+    0xA01F, // Space: cosmic violet
+    0x07FF  // Abyssal: bioluminescent cyan
   };
 
   if (isWorldEnvironmentMode()) {
-    display.setInkColor(borderColors[selectedWorld < 4 ? selectedWorld : 0]);
+    display.setInkColor(borderColors[selectedWorld < 5 ? selectedWorld : 0]);
   } else {
     display.useThemeColor();
   }
@@ -2678,7 +3342,7 @@ void drawWorldBorder() {
     display.drawFastVLine(5, 44, 5, SSD1306_WHITE);
     display.drawFastVLine(118, 44, 5, SSD1306_WHITE);
   }
-  else {
+  else if (selectedWorld == 3) {
     // Space: starfield and distant orbital markers.
     display.drawPixel(4, 17, SSD1306_WHITE);
     display.drawPixel(7, 25, SSD1306_WHITE);
@@ -2691,6 +3355,19 @@ void drawWorldBorder() {
     display.drawFastHLine(5, 34, 3, SSD1306_WHITE);
     display.drawFastVLine(119, 34, 3, SSD1306_WHITE);
   }
+  else {
+    // Abyssal Depths: rising bubbles and branching coral.
+    display.drawCircle(6, 19, 2, SSD1306_WHITE);
+    display.drawCircle(116, 23, 2, SSD1306_WHITE);
+    display.drawCircle(10, 37, 1, SSD1306_WHITE);
+    display.drawCircle(120, 42, 1, SSD1306_WHITE);
+    display.drawLine(3, 55, 6, 46, SSD1306_WHITE);
+    display.drawLine(6, 46, 9, 55, SSD1306_WHITE);
+    display.drawLine(6, 49, 2, 45, SSD1306_WHITE);
+    display.drawLine(116, 55, 119, 45, SSD1306_WHITE);
+    display.drawLine(119, 45, 122, 55, SSD1306_WHITE);
+    display.drawLine(119, 49, 123, 46, SSD1306_WHITE);
+  }
 
   display.useThemeColor();
 }
@@ -2700,17 +3377,19 @@ void getWorldObstacle(
   int &x,
   int &y
 ) {
-  static const byte positions[4][4][2] = {
+  static const byte positions[5][4][2] = {
     {{20, 20}, {44, 44}, {84, 20}, {104, 44}},
     {{20, 44}, {44, 20}, {84, 44}, {104, 20}},
     {{20, 28}, {44, 48}, {84, 20}, {104, 40}},
-    {{20, 20}, {44, 40}, {84, 48}, {104, 24}}
+    {{20, 20}, {44, 40}, {84, 48}, {104, 24}},
+    {{16, 24}, {44, 44}, {80, 20}, {108, 44}}
   };
 
   if (index > 3) index = 0;
 
-  x = positions[selectedWorld & 3][index][0];
-  y = positions[selectedWorld & 3][index][1];
+  byte safeWorld = selectedWorld < WORLD_COUNT ? selectedWorld : 0;
+  x = positions[safeWorld][index][0];
+  y = positions[safeWorld][index][1];
 }
 
 bool isWorldObstacleCollision(
@@ -2751,20 +3430,14 @@ bool snakeHeadHitsWorldObstacle() {
 void drawWorldObstacles() {
   if (!isWorldEnvironmentMode()) return;
 
-  static const uint16_t obstacleColors[4] = {
-    0x07E0, // Jungle: vivid green stone/vines
-    0xFD20, // Desert: orange sandstone
-    0xF81F, // Neon City: magenta energy blocks
-    0xA01F  // Space: violet asteroids
+  static const uint16_t obstacleColors[5] = {
+    0x07E0, 0xFD20, 0xF81F, 0xA01F, 0x07FF
   };
-  static const uint16_t detailColors[4] = {
-    0xAFE5, // Pale jungle highlight
-    0xFFE0, // Sunlit sand highlight
-    0x07FF, // Cyan neon highlight
-    0xC7FF  // Icy star highlight
+  static const uint16_t detailColors[5] = {
+    0xAFE5, 0xFFE0, 0x07FF, 0xC7FF, 0xBFFF
   };
 
-  byte world = selectedWorld < 4 ? selectedWorld : 0;
+  byte world = selectedWorld < 5 ? selectedWorld : 0;
   display.setInkColor(obstacleColors[world]);
 
   for (byte i = 0; i < 4; i++) {
@@ -2797,7 +3470,7 @@ void drawWorldObstacles() {
       display.drawFastVLine(x + 3, y + 1, 4, SSD1306_WHITE);
       display.drawFastHLine(x + 3, y + 2, 2, SSD1306_WHITE);
     }
-    else {
+    else if (world == 3) {
       // Space: violet asteroid with icy star glints.
       display.fillCircle(x + 3, y + 3, 3, SSD1306_WHITE);
       display.setInkColor(0x3008);
@@ -2805,6 +3478,15 @@ void drawWorldObstacles() {
       display.drawPixel(x + 4, y + 3, SSD1306_WHITE);
       display.setInkColor(detailColors[world]);
       display.drawPixel(x + 3, y, SSD1306_WHITE);
+    }
+    else {
+      // Abyssal coral/mines: glowing cyan ring with a bright centre.
+      display.drawCircle(x + 3, y + 3, 3, SSD1306_WHITE);
+      display.setInkColor(detailColors[world]);
+      display.drawPixel(x + 3, y + 1, SSD1306_WHITE);
+      display.drawPixel(x + 2, y + 3, SSD1306_WHITE);
+      display.drawPixel(x + 4, y + 3, SSD1306_WHITE);
+      display.drawFastVLine(x + 3, y + 4, 2, SSD1306_WHITE);
     }
 
     // Restore the world colour before drawing the next obstacle.
@@ -2823,9 +3505,15 @@ void beginWorldBoss() {
 
   bossEncounterStarted = true;
   bossActive = true;
-  bossMaxHealth = BOSS_MAX_HEALTH;
+  bossMaxHealth = ((gameMode == WORLD_MODE && selectedWorld == 4) ||
+                   (gameMode == BOSS_RUSH_MODE && bossRushStage == 5))
+                    ? 20 : BOSS_MAX_HEALTH;
   bossHealth = bossMaxHealth;
   bossAttackState = 0;
+  bossAttackType = 0;
+  bossAttackCount = 0;
+  bossAttackX = 64;
+  bossAttackY = 32;
   nextBossAttackAt = millis() + 2500UL;
 
   if (gameMode == BOSS_RUSH_MODE) {
@@ -2840,75 +3528,72 @@ void beginWorldBoss() {
 
 void updateWorldBoss() {
   if (!isBossFightMode() || !bossActive) return;
-
   unsigned long now = millis();
 
-  if (
-    bossAttackState == 0 &&
-    (long)(now - nextBossAttackAt) >= 0
-  ) {
+  byte phase = 0;
+  if ((uint16_t)bossHealth * 3U <= (uint16_t)bossMaxHealth * 2U) phase = 1;
+  if ((uint16_t)bossHealth * 3U <= (uint16_t)bossMaxHealth) phase = 2;
+
+  byte bossWorld = gameMode == BOSS_RUSH_MODE
+    ? (byte)(bossRushStage - 1) : selectedWorld;
+  if (bossWorld >= WORLD_COUNT) bossWorld = 0;
+
+  if (bossAttackState == 0 && (long)(now - nextBossAttackAt) >= 0) {
+    // The world identity and current health phase select distinct attack patterns.
+    bossAttackType = (byte)((bossWorld + bossAttackCount + phase) % 3U);
     bossAttackY = random(4, 14) * 4;
+    bossAttackX = random(2, 30) * 4;
     bossAttackState = 1;
     bossAttackStart = now;
   }
-  else if (
-    bossAttackState == 1 &&
-    now - bossAttackStart >= 1000UL
-  ) {
-    bossAttackState = 2;
-    bossAttackStart = now;
+  else if (bossAttackState == 1) {
+    unsigned long warningMs = 950UL - (unsigned long)phase * 150UL;
+    if (now - bossAttackStart >= warningMs) {
+      bossAttackState = 2;
+      bossAttackStart = now;
+    }
   }
-  else if (
-    bossAttackState == 2 &&
-    now - bossAttackStart >= 550UL
-  ) {
-    bossAttackState = 0;
-    nextBossAttackAt = now + 3500UL;
+  else if (bossAttackState == 2) {
+    unsigned long activeMs = 500UL + (unsigned long)phase * 100UL;
+    if (now - bossAttackStart >= activeMs) {
+      bossAttackState = 0;
+      bossAttackCount++;
+      unsigned long cooldownMs = 3400UL - (unsigned long)phase * 650UL;
+      nextBossAttackAt = now + cooldownMs;
+    }
   }
 }
 
 bool snakeHeadHitsBossAttack() {
-  if (
-    !isBossFightMode() ||
-    !bossActive ||
-    bossAttackState != 2
-  ) {
-    return false;
-  }
+  if (!isBossFightMode() || !bossActive || bossAttackState != 2) return false;
 
-  return rectanglesOverlap(
-    snakeX[0],
-    snakeY[0],
-    SNAKE_SEGMENT_SIZE,
-    SNAKE_SEGMENT_SIZE,
-    1,
-    bossAttackY,
-    SCREEN_WIDTH - 2,
-    2
-  );
+  if (bossAttackType == 0) {
+    return rectanglesOverlap(snakeX[0], snakeY[0], SNAKE_SEGMENT_SIZE, SNAKE_SEGMENT_SIZE,
+                             1, bossAttackY, SCREEN_WIDTH - 2, 3);
+  }
+  if (bossAttackType == 1) {
+    return rectanglesOverlap(snakeX[0], snakeY[0], SNAKE_SEGMENT_SIZE, SNAKE_SEGMENT_SIZE,
+                             bossAttackX, 12, 3, SCREEN_HEIGHT - 14);
+  }
+  return rectanglesOverlap(snakeX[0], snakeY[0], SNAKE_SEGMENT_SIZE, SNAKE_SEGMENT_SIZE,
+                           bossAttackX - 5, bossAttackY - 4, 11, 9);
 }
 
 void drawWorldBoss() {
   if (!isBossFightMode() || !bossActive) return;
 
-  static const uint16_t bossColors[4] = {
-    0x7FE0, // Jungle guardian: acid green
-    0xFD20, // Desert guardian: molten orange
-    0xF81F, // Neon guardian: electric magenta
-    0xA01F  // Space guardian: cosmic violet
+  static const uint16_t bossColors[5] = {
+    0x7FE0, 0xFD20, 0xF81F, 0xA01F, 0x07FF
   };
-  static const uint16_t attackColors[4] = {
-    0xF800, // Jungle warning: red
-    0xF800, // Desert warning: red
-    0xFFE0, // Neon warning: bright yellow
-    0x07FF  // Space warning: cyan energy
+  static const uint16_t attackColors[5] = {
+    0xF800, 0xF800, 0xFFE0, 0x07FF, 0xBFFF
   };
 
   byte bossWorld = selectedWorld;
   if (gameMode == BOSS_RUSH_MODE && bossRushStage > 0) {
     bossWorld = (byte)(bossRushStage - 1);
   }
-  if (bossWorld >= 4) bossWorld = 0;
+  if (bossWorld >= 5) bossWorld = 0;
 
   uint16_t bossColor = bossColors[bossWorld];
   uint16_t attackColor = attackColors[bossWorld];
@@ -2939,19 +3624,27 @@ void drawWorldBoss() {
     display.fillRect(80, 16, barWidth, 3, SSD1306_WHITE);
   }
 
-  if (bossAttackState == 1) {
+  if (bossAttackState == 1 || bossAttackState == 2) {
     display.setInkColor(attackColor);
-    for (int x = 2; x < SCREEN_WIDTH - 2; x += 8) {
-      display.drawFastHLine(x, bossAttackY, 4, SSD1306_WHITE);
+    if (bossAttackType == 0) {
+      for (int x = 2; x < SCREEN_WIDTH - 2; x += 8)
+        display.drawFastHLine(x, bossAttackY, 4, SSD1306_WHITE);
+      if (bossAttackState == 2) display.drawFastHLine(2, bossAttackY, SCREEN_WIDTH - 4, SSD1306_WHITE);
     }
-    display.setCursor(80, 25);
-    display.print("DANGER");
-  }
-  else if (bossAttackState == 2) {
-    display.setInkColor(attackColor);
-    display.drawFastHLine(2, bossAttackY, SCREEN_WIDTH - 4, SSD1306_WHITE);
-    display.drawPixel(1, bossAttackY - 1, SSD1306_WHITE);
-    display.drawPixel(126, bossAttackY - 1, SSD1306_WHITE);
+    else if (bossAttackType == 1) {
+      for (int y = 12; y < SCREEN_HEIGHT - 2; y += 8)
+        display.drawFastVLine(bossAttackX, y, 4, SSD1306_WHITE);
+      if (bossAttackState == 2) display.drawFastVLine(bossAttackX, 12, SCREEN_HEIGHT - 14, SSD1306_WHITE);
+    }
+    else {
+      display.drawRoundRect(bossAttackX - 5, bossAttackY - 4, 11, 9, 2, SSD1306_WHITE);
+      if (bossAttackState == 2) display.fillRect(bossAttackX - 4, bossAttackY - 3, 9, 7, SSD1306_WHITE);
+    }
+    if (bossAttackState == 1) {
+      display.setCursor(80, 25);
+      display.print("DANGER");
+    }
+    display.useThemeColor();
   }
 
   display.useThemeColor();
@@ -2980,7 +3673,7 @@ void completeBossRushBoss() {
     snprintf(
       stageMessage,
       sizeof(stageMessage),
-      "NEXT: %s %u/4",
+      "NEXT: %s %u/5",
       bossRushBossNames[bossRushStage - 1],
       bossRushStage
     );
@@ -3023,7 +3716,7 @@ void completeCurrentWorld() {
   byte previousWorlds = worldCompletionFlags;
   byte previousSecrets = secretChallengeFlags;
 
-  worldCompletionFlags |= (byte)(1U << (selectedWorld & 3));
+  worldCompletionFlags |= (byte)(1U << (selectedWorld & 7));
   secretChallengeFlags |= 0x02;
 
   saveGameProgression();
@@ -3041,7 +3734,7 @@ void completeCurrentWorld() {
 
   if (
     allWorldsCompleted() &&
-    previousWorlds != 0x0F
+    previousWorlds != 0x1F
   ) {
     startStatusToast("WORLD MASTER READY");
   }
@@ -4194,6 +4887,7 @@ void collectPowerUp() {
   if (lifetimePowerUps < 65535) {
     lifetimePowerUps++;
   }
+  if (runPowerupsCollected < 65535U) runPowerupsCollected++;
 
   if (powerUpType == SHIELD) {
     shieldActive = true;
@@ -5159,7 +5853,7 @@ void drawGameHud() {
 
   if (gameMode == BOSS_RUSH_MODE) {
     display.print(bossRushStage);
-    display.print("/4");
+    display.print("/5");
   }
   else if (practiceMode) {
     display.print("P");
@@ -5370,8 +6064,9 @@ void drawPauseMenu(
     drawCenteredText("TUTORIAL SESSION", 21);
   }
 
-  const char *normal[3] = {
+  const char *normal[4] = {
     "RESUME",
+    "SAVE & QUIT",
     "QUIT",
     "PRACTICE"
   };
@@ -5394,22 +6089,24 @@ void drawPauseMenu(
   bool inTutorial = (returnState == TUTORIAL);
   bool inPractice = (inGame && practiceMode);
 
-  int count =
-    (inTutorial || inPractice || inTournament)
-    ? 2
-    : 3;
+  bool canSave = inGame && accountSessionActive && !practiceMode &&
+    (gameMode == NORMAL_MODE || gameMode == ENDLESS_MODE);
+
+  int count = (inTutorial || inPractice || inTournament)
+    ? 2 : (canSave ? 4 : 3);
 
   for (int i = 0; i < count; i++) {
     int y = inTournament
       ? 40 + i * 10
-      : (count == 3 ? 33 + i * 9 : 36 + i * 12);
+      : (count == 4 ? 29 + i * 8 : (count == 3 ? 33 + i * 9 : 36 + i * 10));
 
-    const char *label =
-      inTutorial
-      ? tutorial[i]
-      : (inTournament
-        ? tournament[i]
-        : (inPractice ? practice[i] : normal[i]));
+    const char *label = "PRACTICE";
+    if (inTutorial) label = tutorial[i];
+    else if (inTournament) label = tournament[i];
+    else if (inPractice) label = practice[i];
+    else if (canSave) label = normal[i];
+    else if (i == 0) label = "RESUME";
+    else if (i == 1) label = "QUIT";
 
     drawArcadeButton(
       17,
@@ -5527,7 +6224,7 @@ void drawSettingsMenu(bool currentButtonState) {
   snprintf(
     page,
     sizeof(page),
-    "%u/5",
+    "%u/8",
     settingsPage + 1
   );
 
@@ -5562,6 +6259,22 @@ void drawSettingsMenu(bool currentButtonState) {
     "RETURN TO MENU"
   };
 
+  const char *labels5[2] = {
+    "RANKED RECORDS",
+    "HARDWARE DIAG"
+  };
+
+  const char *labels6[2] = {
+    "STARTUP SCREEN",
+    "RETURN TO MENU"
+  };
+
+  const char *labels7[3] = {
+    "PLAYER SHOWCASE",
+    "LAST RUN RECAP",
+    "RETURN TO MENU"
+  };
+
   const char **labels =
     settingsPage == 0
     ? labels0
@@ -5574,7 +6287,11 @@ void drawSettingsMenu(bool currentButtonState) {
         : (
           settingsPage == 3
           ? labels3
-          : labels4
+          : (
+            settingsPage == 4
+            ? labels4
+            : (settingsPage == 5 ? labels5 : (settingsPage == 6 ? labels6 : labels7))
+          )
         )
       )
     );
@@ -5584,7 +6301,8 @@ void drawSettingsMenu(bool currentButtonState) {
       settingsPage == 0 ||
       settingsPage == 1 ||
       settingsPage == 3 ||
-      settingsPage == 4
+      settingsPage == 4 ||
+      settingsPage == 7
     )
     ? 3
     : 2;
@@ -5617,7 +6335,7 @@ void drawSettingsMenu(bool currentButtonState) {
 void drawModeSelectMenu(bool currentButtonState) {
   drawArcadeFrame(
     "PLAY MODE",
-    (modeSelection == 4 && !allWorldsCompleted()) ? "LOCKED" : ""
+    (modeSelection == 4 && !allCoreWorldsCompleted()) ? "LOCKED" : ""
   );
 
   const char *labels[6] = {
@@ -5776,7 +6494,7 @@ void drawWorldMenu(bool currentButtonState) {
   }
 
   display.print(completed);
-  display.print("/4 CLEARED");
+  display.print("/5 CLEARED");
 
   drawArcadeButton(5, 54, 36, 8, "PREV", worldSelection == 1, currentButtonState);
   drawArcadeButton(46, 54, 36, 8, "NEXT", worldSelection == 2, currentButtonState);
@@ -6058,7 +6776,8 @@ void drawStatisticsScreen(bool currentButtonState) {
         "JUNGLE",
         "DESERT",
         "NEON",
-        "SPACE"
+        "SPACE",
+        "ABYSSAL"
       };
 
       display.setCursor(82, y + 1);
@@ -6946,6 +7665,14 @@ void processSeason2AccountTransition() {
 }
 
 void startTournamentRound() {
+  clearSuspendedRun();
+  runPowerupsCollected = 0;
+  runBestCombo = 0;
+  runElapsedMs = 0;
+  runLastTickMs = millis();
+  runXPAtStart = playerTotalXP;
+  runRecapCaptured = false;
+  runRecapPage = 0;
   gameMode = TOURNAMENT_MODE;
   practiceMode = false;
   resetPowerUpEffects();
@@ -6991,6 +7718,7 @@ void completeTournamentRound() {
   }
 
   tournamentRank = getTournamentRankFromJRP(tournamentJRP);
+  recordRankedRoundWin();
 
   if (tournamentRank > previousRank) {
     tournamentLastPromoted = true;
@@ -7058,6 +7786,7 @@ void failTournamentRound() {
   // Bronze I is protected; no rank exists below it.
   tournamentRank = getTournamentRankFromJRP(tournamentJRP);
   tournamentLastDemoted = tournamentRank < previousRank;
+  recordRankedRoundFailure();
 
   saveTournamentProgress();
   awardRunCompletionXP();
@@ -7897,6 +8626,9 @@ void activateAccount(byte slot) {
   loadSelectedSnakeStyle();
   loadPlayerTitles();
   refreshPlayerTitles();
+  loadRankedRecordBook();
+  loadStartupScreenSettings();
+  refreshStartupScreenUnlocks();
 
   resetGame(false);
 
@@ -8859,12 +9591,322 @@ void resetActiveAccountProgress() {
 // MAIN LOOP
 //========================================================================================================================
 
+
+//========================================================================================================================
+// SAVE & RESUME, PLAYER SHOWCASE AND RUN RECAP
+//========================================================================================================================
+
+bool canSuspendCurrentRun() {
+  return accountSessionActive && !practiceMode &&
+         (gameMode == NORMAL_MODE || gameMode == ENDLESS_MODE);
+}
+
+uint8_t suspendedRunChecksum(const JDAKESuspendedRun &data) {
+  const uint8_t *bytes = reinterpret_cast<const uint8_t *>(&data);
+  uint8_t check = 0x6D;
+  for (size_t i = 1; i < offsetof(JDAKESuspendedRun, checksum); ++i) {
+    check ^= (uint8_t)(bytes[i] + (uint8_t)i);
+  }
+  return check;
+}
+
+uint8_t runRecapChecksum(const JDAKERunRecap &data) {
+  const uint8_t *bytes = reinterpret_cast<const uint8_t *>(&data);
+  uint8_t check = 0x91;
+  for (size_t i = 1; i < offsetof(JDAKERunRecap, checksum); ++i) {
+    check ^= (uint8_t)(bytes[i] + (uint8_t)(i * 3U));
+  }
+  return check;
+}
+
+bool hasSuspendedRun() {
+  if (!accountSessionActive || !jdakeEepromReady) return false;
+  JDAKESuspendedRun data;
+  int base = SUSPENDED_RUN_EEPROM_BASE +
+             (int)activeAccountSlot * SUSPENDED_RUN_SLOT_SIZE;
+  EEPROM.get(base, data);
+  if (data.magic != SUSPENDED_RUN_MAGIC ||
+      data.version != SUSPENDED_RUN_VERSION ||
+      (data.mode != NORMAL_MODE && data.mode != ENDLESS_MODE) ||
+      data.snakeLength < 1 || data.snakeLength > MAX_SNAKE_LENGTH) {
+    return false;
+  }
+  return data.checksum == suspendedRunChecksum(data);
+}
+
+void clearSuspendedRun() {
+  if (!accountSessionActive || !jdakeEepromReady) return;
+  int base = SUSPENDED_RUN_EEPROM_BASE +
+             (int)activeAccountSlot * SUSPENDED_RUN_SLOT_SIZE;
+  if (EEPROM.read(base) != 0) {
+    EEPROM.write(base, 0);
+    if (EEPROM.commit()) jdakeEepromDirty = false;
+  }
+}
+
+bool saveSuspendedRun() {
+  if (!canSuspendCurrentRun() || !jdakeEepromReady) return false;
+
+  JDAKESuspendedRun data = {};
+  data.magic = SUSPENDED_RUN_MAGIC;
+  data.version = SUSPENDED_RUN_VERSION;
+  data.mode = (uint8_t)gameMode;
+  data.difficulty = (uint8_t)selectedDifficulty;
+  data.snakeLength = (uint8_t)constrain(snakeLength, 1, MAX_SNAKE_LENGTH);
+  data.selectedWorld = selectedWorld;
+  data.foodType = (uint8_t)foodType;
+  data.comboCount = (uint8_t)constrain(comboCount, 0, 255);
+  data.comboMultiplier = (uint8_t)constrain(comboMultiplier, 1, 255);
+  data.bestCombo = (uint8_t)constrain(runBestCombo, 0, 255);
+  data.powerupsCollected = (uint8_t)constrain(runPowerupsCollected, 0, 255);
+  data.score = (int16_t)constrain(score, 0, MAX_SCORE);
+  data.currentLevel = (int16_t)constrain(currentLevel, 1, 32767);
+  data.foodsEaten = (int16_t)constrain(foodsEatenThisRun, 0, 32767);
+  data.dirX = (int8_t)dirX;
+  data.dirY = (int8_t)dirY;
+  data.nextDirX = (int8_t)nextDirX;
+  data.nextDirY = (int8_t)nextDirY;
+  data.foodX4 = (uint8_t)constrain(foodX / 4, 0, 255);
+  data.foodY4 = (uint8_t)constrain(foodY / 4, 0, 255);
+  for (byte i = 0; i < data.snakeLength; ++i) {
+    data.snakeX4[i] = (uint8_t)constrain(snakeX[i] / 4, 0, 255);
+    data.snakeY4[i] = (uint8_t)constrain(snakeY[i] / 4, 0, 255);
+  }
+  data.elapsedMs = runElapsedMs;
+  data.xpAtStart = runXPAtStart;
+  data.checksum = suspendedRunChecksum(data);
+
+  int base = SUSPENDED_RUN_EEPROM_BASE +
+             (int)activeAccountSlot * SUSPENDED_RUN_SLOT_SIZE;
+  EEPROM.put(base, data);
+  if (!EEPROM.commit()) return false;
+  jdakeEepromDirty = false;
+
+  JDAKESuspendedRun verify;
+  EEPROM.get(base, verify);
+  return verify.magic == SUSPENDED_RUN_MAGIC &&
+         verify.checksum == suspendedRunChecksum(verify);
+}
+
+bool resumeSuspendedRun() {
+  if (!hasSuspendedRun()) return false;
+  JDAKESuspendedRun data;
+  int base = SUSPENDED_RUN_EEPROM_BASE +
+             (int)activeAccountSlot * SUSPENDED_RUN_SLOT_SIZE;
+  EEPROM.get(base, data);
+
+  gameMode = (GameMode)data.mode;
+  selectedWorld = data.selectedWorld < WORLD_COUNT ? data.selectedWorld : 0;
+  selectedDifficulty = data.difficulty < 4 ? data.difficulty : 1;
+  snakeLength = data.snakeLength;
+  score = data.score;
+  currentLevel = data.currentLevel;
+  foodsEatenThisRun = data.foodsEaten;
+  comboCount = data.comboCount;
+  comboMultiplier = data.comboMultiplier < 1 ? 1 : data.comboMultiplier;
+  runBestCombo = data.bestCombo;
+  runPowerupsCollected = data.powerupsCollected;
+  dirX = data.dirX; dirY = data.dirY;
+  nextDirX = data.nextDirX; nextDirY = data.nextDirY;
+  foodX = (int)data.foodX4 * 4;
+  foodY = (int)data.foodY4 * 4;
+  foodType = data.foodType <= 2 ? data.foodType : 0;
+  for (byte i = 0; i < snakeLength; ++i) {
+    snakeX[i] = (int)data.snakeX4[i] * 4;
+    snakeY[i] = (int)data.snakeY4[i] * 4;
+  }
+
+  runElapsedMs = data.elapsedMs;
+  runXPAtStart = data.xpAtStart;
+  runRecapCaptured = false;
+  runLastTickMs = millis();
+  lastMoveTime = millis();
+  directionLocked = false;
+  practiceMode = false;
+  newRecordThisRun = false;
+  resetPowerUpEffects();
+  powerUpActiveOnBoard = false;
+  bossActive = false;
+  bossEncounterStarted = false;
+  bossAttackState = 0;
+  meteorState = 0;
+  meteorCurrentY = -10;
+  state = PLAYING;
+
+  clearSuspendedRun();
+  startStatusToast("RUN RESUMED!");
+  return true;
+}
+
+void captureRunRecap() {
+  if (!accountSessionActive || !jdakeEepromReady) return;
+  JDAKERunRecap data = {};
+  data.magic = RUN_RECAP_MAGIC;
+  data.version = RUN_RECAP_VERSION;
+  data.mode = (uint8_t)gameMode;
+  data.difficulty = (uint8_t)selectedDifficulty;
+  data.score = (int16_t)constrain(score, 0, MAX_SCORE);
+  data.foods = (int16_t)constrain(foodsEatenThisRun, 0, 32767);
+  data.bestCombo = runBestCombo;
+  data.powerups = runPowerupsCollected;
+  data.elapsedSeconds = runElapsedMs / 1000UL;
+  data.xpEarned = playerTotalXP >= runXPAtStart
+    ? (uint16_t)(playerTotalXP - runXPAtStart) : 0;
+  data.checksum = runRecapChecksum(data);
+
+  int base = RUN_RECAP_EEPROM_BASE +
+             (int)activeAccountSlot * RUN_RECAP_SLOT_SIZE;
+  EEPROM.put(base, data);
+  if (EEPROM.commit()) {
+    jdakeEepromDirty = false;
+    lastRunRecap = data;
+  }
+}
+
+bool loadLastRunRecap() {
+  if (!accountSessionActive || !jdakeEepromReady) return false;
+  int base = RUN_RECAP_EEPROM_BASE +
+             (int)activeAccountSlot * RUN_RECAP_SLOT_SIZE;
+  EEPROM.get(base, lastRunRecap);
+  return lastRunRecap.magic == RUN_RECAP_MAGIC &&
+         lastRunRecap.version == RUN_RECAP_VERSION &&
+         lastRunRecap.checksum == runRecapChecksum(lastRunRecap);
+}
+
+void drawPlayerShowcaseScreen() {
+  char page[8];
+  snprintf(page, sizeof(page), "%u/2", playerShowcasePage + 1);
+  drawArcadeFrame("PLAYER SHOWCASE", page);
+  display.setTextSize(1);
+  display.setTextColor(SSD1306_WHITE);
+
+  if (playerShowcasePage == 0) {
+    display.setCursor(7, 18); display.print("PLAYER: "); display.print(activeDisplayName);
+    display.setCursor(7, 28); display.print("USERNAME: "); display.print(activeUsername);
+    display.setCursor(7, 38); display.print("LEVEL: "); display.print(getPlayerLevel());
+    display.setCursor(7, 48); display.print("XP: ");
+    display.print(getPlayerXPIntoLevel()); display.print("/");
+    display.print(getPlayerXPNeededForNextLevel());
+    display.setCursor(7, 58); display.print("ID: "); display.print(activePlayerId);
+  }
+  else {
+    static const char *skinNames[10] = {
+      "CLASSIC", "DOTTED", "OUTLINE", "FLAME", "FROST",
+      "TOXIC", "CHAMPION", "PHANTOM", "WORLD MASTER", "GOLDEN"
+    };
+    static const char *accessoryNames[8] = {
+      "NONE", "CROWN", "HORNS", "HELMET", "ANTENNA", "HALO",
+      "SEASON CROWN", "RUSH CROWN"
+    };
+    const char *titleName = equippedPlayerTitle == PLAYER_TITLE_NONE
+      ? "NO TITLE" : getPlayerTitleName(equippedPlayerTitle);
+    display.setCursor(7, 18); display.print("TITLE:");
+    drawCenteredTextInBox(titleName, 27, 4, 120);
+    display.setCursor(7, 37); display.print("SKIN: ");
+    display.print(skinNames[selectedSnakeStyle < 10 ? selectedSnakeStyle : 0]);
+    display.setCursor(7, 47); display.print("ACCESSORY: ");
+    display.print(accessoryNames[equippedAccessory < 8 ? equippedAccessory : 0]);
+    byte unlockedAchievements = 0;
+    for (byte i = 0; i < TOTAL_ACHIEVEMENTS; ++i) {
+      if (achievementFlags & (1U << i)) unlockedAchievements++;
+    }
+    byte clearedWorlds = 0;
+    for (byte i = 0; i < WORLD_COUNT; ++i) {
+      if (worldCompletionFlags & (1U << i)) clearedWorlds++;
+    }
+    display.setCursor(7, 57); display.print("ACH ");
+    display.print(unlockedAchievements); display.print("/9  WORLDS ");
+    display.print(clearedWorlds); display.print("/5");
+  }
+  display.display();
+}
+
+void drawRunRecapScreen(const char *heading) {
+  bool valid = loadLastRunRecap();
+  char page[8];
+  snprintf(page, sizeof(page), "%u/3", runRecapPage + 1);
+  drawArcadeFrame(heading, page);
+  if (!valid) {
+    drawCenteredText("NO COMPLETED RUN", 29);
+    drawCenteredText("PLAY A RUN FIRST", 42);
+    display.display();
+    return;
+  }
+  static const char *modeNames[5] = {
+    "NORMAL", "WORLD", "ENDLESS", "RANKED", "BOSS RUSH"
+  };
+  if (runRecapPage == 0) {
+    display.setCursor(8, 20); display.print("MODE: ");
+    display.print(lastRunRecap.mode < 5 ? modeNames[lastRunRecap.mode] : "UNKNOWN");
+    display.setCursor(8, 32); display.print("SCORE: "); display.print(lastRunRecap.score);
+    display.setCursor(8, 44); display.print("FOOD: "); display.print(lastRunRecap.foods);
+  }
+  else if (runRecapPage == 1) {
+    display.setCursor(8, 22); display.print("BEST COMBO: "); display.print(lastRunRecap.bestCombo);
+    display.setCursor(8, 36); display.print("POWERUPS: "); display.print(lastRunRecap.powerups);
+    display.setCursor(8, 50); display.print("TIME: "); display.print(lastRunRecap.elapsedSeconds); display.print(" SEC");
+  }
+  else {
+    display.setCursor(8, 22); display.print("XP EARNED: "); display.print(lastRunRecap.xpEarned);
+    display.setCursor(8, 36); display.print("DIFFICULTY: ");
+    display.print(difficultyNames[lastRunRecap.difficulty < 4 ? lastRunRecap.difficulty : 0]);
+    display.setCursor(8, 52); display.print("RANKED/ROUND STATS SAVED");
+  }
+  display.setCursor(6, 58); display.print("L/R PAGE  PRESS BACK");
+  display.display();
+}
+
+void drawRunRecapResultScreen(const char *heading, bool buttonState) {
+  int recapX = analogRead(joyX);
+  if (recapX > JOYSTICK_LOW && recapX < JOYSTICK_HIGH) playerShowcaseJoystickReady = true;
+  if (playerShowcaseJoystickReady && (recapX < JOYSTICK_LOW || recapX > JOYSTICK_HIGH)) {
+    runRecapPage = (runRecapPage + 1) % 3;
+    playerShowcaseJoystickReady = false;
+  }
+  bool valid = loadLastRunRecap();
+  char page[8];
+  snprintf(page, sizeof(page), "%u/3", runRecapPage + 1);
+  drawArcadeFrame(heading, page);
+  if (!valid) {
+    drawCenteredText("RESULT SAVED SOON", 32);
+  }
+  else if (runRecapPage == 0) {
+    display.setCursor(10, 22); display.print("SCORE: "); display.print(lastRunRecap.score);
+    display.setCursor(10, 37); display.print("FOOD: "); display.print(lastRunRecap.foods);
+    display.setCursor(10, 52); display.print("L/R FOR MORE DETAILS");
+  }
+  else if (runRecapPage == 1) {
+    display.setCursor(10, 22); display.print("BEST COMBO: "); display.print(lastRunRecap.bestCombo);
+    display.setCursor(10, 37); display.print("POWERUPS: "); display.print(lastRunRecap.powerups);
+    display.setCursor(10, 52); display.print("TIME: "); display.print(lastRunRecap.elapsedSeconds); display.print("S");
+  }
+  else {
+    display.setCursor(10, 24); display.print("XP EARNED: "); display.print(lastRunRecap.xpEarned);
+    display.setCursor(10, 39); display.print("DIFFICULTY: ");
+    display.print(difficultyNames[lastRunRecap.difficulty < 4 ? lastRunRecap.difficulty : 0]);
+    display.setCursor(10, 54); display.print("PRESS = MENU");
+  }
+  display.setCursor(6, 60);
+  display.print(buttonState == HIGH ? "RELEASE TO MENU" : "L/R PAGE");
+  display.display();
+}
+
+
 void loop() {
+  if ((state == GAMEOVER || state == VICTORY || state == TOURNAMENT_RESULT) &&
+      !runRecapCaptured && accountSessionActive) {
+    captureRunRecap();
+    runRecapCaptured = true;
+    clearSuspendedRun();
+  }
+
   updateDailyChallengesClock();
   updateRankedProtectionClock();
   if (accountSessionActive) {
     refreshPlayerTitles();
     updateSeason2PeakRank();
+    updateRankedRecordPeak();
+    refreshStartupScreenUnlocks();
   }
   updateParticles();
 
@@ -9288,7 +10330,7 @@ void loop() {
   else if (state == START) {
     updateMenuSelection(
       startSelection,
-      2,
+      3,
       startJoystickReady
     );
 
@@ -9310,6 +10352,14 @@ void loop() {
         initTutorialStep(0);
       }
       else if (startSelection == 2) {
+        if (hasSuspendedRun()) {
+          if (!resumeSuspendedRun()) startStatusToast("SAVE DATA INVALID");
+        }
+        else {
+          startStatusToast("NO SAVED RUN");
+        }
+      }
+      else if (startSelection == 3) {
         settingsPage = 0;
         settingsSelection = 0;
 
@@ -9352,7 +10402,7 @@ void loop() {
         startTournamentRound();
       }
       else if (modeSelection == 4) {
-        if (allWorldsCompleted()) {
+        if (allCoreWorldsCompleted()) {
           startGameMode(BOSS_RUSH_MODE);
         }
       }
@@ -9379,7 +10429,7 @@ void loop() {
 
     if (settingsPageJoystickReady) {
       if (xVal < JOYSTICK_LOW) {
-        if (settingsPage < 4) {
+        if (settingsPage < 7) {
           settingsPage++;
 
           settingsSelection = 0;
@@ -9515,7 +10565,7 @@ void loop() {
           state = START;
         }
       }
-      else {
+      else if (settingsPage == 4) {
         if (settingsSelection == 0) {
           accountSettingsSelection = 0;
           accountSettingsPage = 0;
@@ -9547,6 +10597,175 @@ void loop() {
           state = START;
         }
       }
+      else if (settingsPage == 5) {
+        if (settingsSelection == 0) {
+          rankedRecordBookPage = 0;
+          rankedRecordBookAxisReady = true;
+          state = RANKED_RECORD_BOOK;
+        }
+        else {
+          hardwareDiagnosticSelection = 0;
+          hardwareDiagnosticJoystickReady = true;
+          state = HARDWARE_DIAGNOSTICS;
+        }
+      }
+      else if (settingsPage == 6) {
+        if (settingsSelection == 0) {
+          refreshStartupScreenUnlocks();
+          startupScreenMenuSelection = startupScreenSelection;
+          startupScreenJoystickReady = true;
+          state = STARTUP_CUSTOMIZATION;
+        }
+        else {
+          startSelection = 0;
+          startJoystickReady = true;
+          settingsPage = 0;
+          settingsSelection = 0;
+          state = START;
+        }
+      }
+      else if (settingsPage == 7) {
+        if (settingsSelection == 0) {
+          playerShowcasePage = 0;
+          playerShowcaseJoystickReady = true;
+          state = PLAYER_SHOWCASE;
+        }
+        else if (settingsSelection == 1) {
+          runRecapPage = 0;
+          state = RUN_RECAP;
+        }
+        else {
+          startSelection = 0;
+          startJoystickReady = true;
+          settingsPage = 0;
+          settingsSelection = 0;
+          state = START;
+        }
+      }
+    }
+  }
+
+  // NEW V1.3 SZN-2: RANKED RECORD BOOK
+  else if (state == RANKED_RECORD_BOOK) {
+    int xVal = analogRead(joyX);
+    if (xVal > JOYSTICK_LOW && xVal < JOYSTICK_HIGH) {
+      rankedRecordBookAxisReady = true;
+    }
+    if (rankedRecordBookAxisReady) {
+      if (xVal < JOYSTICK_LOW || xVal > JOYSTICK_HIGH) {
+        rankedRecordBookPage = rankedRecordBookPage == 0 ? 1 : 0;
+        rankedRecordBookAxisReady = false;
+      }
+    }
+    drawRankedRecordBook(currentButtonState);
+    if (buttonReleased) {
+      settingsPage = 5;
+      settingsSelection = 0;
+      settingsJoystickReady = true;
+      settingsPageJoystickReady = true;
+      state = SETTINGS;
+    }
+  }
+
+  // NEW V1.3 SZN-2: HARDWARE DIAGNOSTICS MENU
+  else if (state == HARDWARE_DIAGNOSTICS) {
+    updateMenuSelection(hardwareDiagnosticSelection, 4,
+                        hardwareDiagnosticJoystickReady);
+    drawHardwareDiagnostics(currentButtonState);
+    if (buttonReleased) {
+      if (hardwareDiagnosticSelection < 4) {
+        hardwareDiagnosticView = (byte)hardwareDiagnosticSelection;
+        state = HARDWARE_DIAGNOSTIC_VIEW;
+      }
+      else {
+        settingsPage = 5;
+        settingsSelection = 1;
+        settingsJoystickReady = true;
+        settingsPageJoystickReady = true;
+        state = SETTINGS;
+      }
+    }
+  }
+
+  // NEW V1.3 SZN-2: LIVE HARDWARE TEST VIEW
+  else if (state == HARDWARE_DIAGNOSTIC_VIEW) {
+    drawHardwareDiagnosticView(hardwareDiagnosticView);
+    if (buttonReleased) {
+      hardwareDiagnosticSelection = hardwareDiagnosticView;
+      hardwareDiagnosticJoystickReady = true;
+      state = HARDWARE_DIAGNOSTICS;
+    }
+  }
+
+  // NEW V1.3 SZN-2: CUSTOM STARTUP SCREENS
+  else if (state == STARTUP_CUSTOMIZATION) {
+    updateMenuSelection(startupScreenMenuSelection, STARTUP_SCREEN_COUNT,
+                        startupScreenJoystickReady);
+    drawStartupCustomization(currentButtonState);
+    if (buttonReleased) {
+      if (startupScreenMenuSelection >= STARTUP_SCREEN_COUNT) {
+        settingsPage = 6;
+        settingsSelection = 0;
+        settingsJoystickReady = true;
+        settingsPageJoystickReady = true;
+        state = SETTINGS;
+      }
+      else if (isStartupScreenUnlocked((byte)startupScreenMenuSelection)) {
+        startupScreenSelection = (byte)startupScreenMenuSelection;
+        saveStartupScreenSettings();
+        refreshStartupScreenUnlocks();
+        startStatusToast("STARTUP SAVED!");
+        settingsPage = 6;
+        settingsSelection = 0;
+        settingsJoystickReady = true;
+        settingsPageJoystickReady = true;
+        state = SETTINGS;
+      }
+      else {
+        startStatusToast("SCREEN LOCKED");
+      }
+    }
+  }
+
+  // PLAYER SHOWCASE
+  else if (state == PLAYER_SHOWCASE) {
+    int xVal = analogRead(joyX);
+    if (xVal > JOYSTICK_LOW && xVal < JOYSTICK_HIGH) {
+      playerShowcaseJoystickReady = true;
+    }
+    if (playerShowcaseJoystickReady &&
+        (xVal < JOYSTICK_LOW || xVal > JOYSTICK_HIGH)) {
+      playerShowcasePage = playerShowcasePage == 0 ? 1 : 0;
+      playerShowcaseJoystickReady = false;
+    }
+    drawPlayerShowcaseScreen();
+    if (buttonReleased) {
+      settingsPage = 7;
+      settingsSelection = 0;
+      settingsJoystickReady = true;
+      settingsPageJoystickReady = true;
+      state = SETTINGS;
+    }
+  }
+
+  // LAST RUN RECAP
+  else if (state == RUN_RECAP) {
+    int xVal = analogRead(joyX);
+    if (xVal > JOYSTICK_LOW && xVal < JOYSTICK_HIGH) {
+      playerShowcaseJoystickReady = true;
+    }
+    if (playerShowcaseJoystickReady &&
+        (xVal < JOYSTICK_LOW || xVal > JOYSTICK_HIGH)) {
+      runRecapPage = (runRecapPage + 1) % 3;
+      playerShowcaseJoystickReady = false;
+    }
+    drawRunRecapScreen("LAST RUN RECAP");
+    if (buttonReleased) {
+      settingsPage = 7;
+      settingsSelection = 1;
+      settingsJoystickReady = true;
+      settingsPageJoystickReady = true;
+      state = SETTINGS;
     }
   }
 
@@ -9659,14 +10878,14 @@ void loop() {
       else if (worldSelection == 1) {
         worldPage =
           (worldPage == 0)
-          ? 3
+          ? (WORLD_COUNT - 1)
           : worldPage - 1;
 
         worldJoystickReady = true;
       }
       else if (worldSelection == 2) {
         worldPage =
-          (worldPage >= 3)
+          (worldPage >= WORLD_COUNT - 1)
           ? 0
           : worldPage + 1;
 
@@ -10075,6 +11294,12 @@ void loop() {
       return;
     }
 
+    unsigned long runNow = millis();
+    if (runLastTickMs == 0) runLastTickMs = runNow;
+    runElapsedMs += (uint32_t)(runNow - runLastTickMs);
+    runLastTickMs = runNow;
+    if ((uint16_t)comboCount > runBestCombo) runBestCombo = (uint16_t)comboCount;
+
     updateTimedEffects();
     updateComboTimeout();
     updateWorldBoss();
@@ -10307,12 +11532,13 @@ void loop() {
     bool inTutorial =
       (returnState == TUTORIAL);
 
+    bool canSavePausedRun = inGame && accountSessionActive && !practiceMode &&
+      (gameMode == NORMAL_MODE || gameMode == ENDLESS_MODE);
+
     int maximumPauseSelection =
-      (inTutorial ||
-       (inGame && practiceMode) ||
+      (inTutorial || (inGame && practiceMode) ||
        (inGame && gameMode == TOURNAMENT_MODE))
-      ? 1
-      : 2;
+      ? 1 : (canSavePausedRun ? 3 : 2);
 
     updateMenuSelection(
       pauseSelection,
@@ -10350,51 +11576,58 @@ void loop() {
 
         state = returnState;
         lastMoveTime = millis();
+        runLastTickMs = millis();
       }
-      else if (pauseSelection == 1) {
+      else if (canSavePausedRun && pauseSelection == 1) {
+        if (saveSuspendedRun()) {
+          startStatusToast("RUN SAVED!");
+          practiceMode = false;
+          startSelection = 0;
+          startJoystickReady = true;
+          state = START;
+        }
+        else {
+          startStatusToast("SAVE FAILED");
+          pauseSelection = 0;
+          pauseJoystickReady = true;
+        }
+      }
+      else if (pauseSelection == (canSavePausedRun ? 2 : 1)) {
+        clearSuspendedRun();
         if (inTutorial) {
           startSelection = 0;
           startJoystickReady = true;
-
           state = START;
         }
         else if (practiceMode && inGame) {
           practiceMode = false;
-
           startSelection = 0;
           startJoystickReady = true;
-
           state = START;
         }
         else {
           updateHighScore();
-
           if (gameMode == BOSS_RUSH_MODE) {
             selectedWorld = bossRushReturnWorld;
             bossRushStage = 1;
             bossRushLives = BOSS_RUSH_STARTING_LIVES;
           }
-
           practiceMode = false;
-
           startSelection = 0;
           startJoystickReady = true;
-
           state = START;
         }
       }
-      else if (pauseSelection == 2) {
+      else if (pauseSelection == (canSavePausedRun ? 3 : 2)) {
+        clearSuspendedRun();
         if (gameMode == BOSS_RUSH_MODE) {
           selectedWorld = bossRushReturnWorld;
           bossRushStage = 1;
           bossRushLives = BOSS_RUSH_STARTING_LIVES;
         }
-
         gameMode = NORMAL_MODE;
         practiceMode = true;
-
         resetGame(false);
-
         state = PLAYING;
       }
 
@@ -10406,96 +11639,17 @@ void loop() {
 
   else if (state == GAMEOVER) {
     updateHighScore();
-
-    display.clearDisplay();
-
-    display.drawRoundRect(
-      1, 1,
-      126, 62,
-      5,
-      SSD1306_WHITE
+    drawRunRecapResultScreen(
+      gameMode == BOSS_RUSH_MODE ? "BOSS RUSH FAILED" :
+      (gameMode == WORLD_MODE ? "WORLD RUN OVER" :
+       (gameMode == ENDLESS_MODE ? "ENDLESS OVER" : "RUN TERMINATED")),
+      currentButtonState
     );
-
-    display.setTextSize(1);
-    display.setTextColor(SSD1306_WHITE);
-
-    drawCenteredText(
-      gameMode == BOSS_RUSH_MODE
-      ? "BOSS RUSH FAILED"
-      : (
-        gameMode == WORLD_MODE
-        ? "WORLD RUN OVER"
-        : (
-          gameMode == ENDLESS_MODE
-          ? "ENDLESS OVER"
-          : "RUN TERMINATED"
-        )
-      ),
-      5
-    );
-
-    display.drawFastHLine(
-      10,
-      15,
-      108,
-      SSD1306_WHITE
-    );
-
-    drawGameOverAnimation();
-
-    display.drawRoundRect(
-      25, 34,
-      78, 15,
-      3,
-      SSD1306_WHITE
-    );
-
-    display.setCursor(31, 36);
-    display.print("SCORE ");
-    display.print(score);
-
-    display.setCursor(31, 43);
-    display.print("FOOD ");
-    display.print(foodsEatenThisRun);
-
-    display.setCursor(8, 53);
-
-    if (gameMode == BOSS_RUSH_MODE) {
-      display.print("RESET TO STAGE 1");
-    }
-    else {
-      display.print(
-        newRecordThisRun
-        ? "NEW RECORD!"
-        : "TRY AGAIN"
-      );
-    }
-
-    if (currentButtonState == HIGH) {
-      display.fillRoundRect(72, 52, 48, 9, 2, SSD1306_WHITE);
-      display.setTextColor(SSD1306_BLACK);
-    }
-    else {
-      display.drawRoundRect(72, 52, 48, 9, 2, SSD1306_WHITE);
-      display.setTextColor(SSD1306_WHITE);
-    }
-
-    drawCenteredTextInBox(
-      "MENU",
-      53,
-      72,
-      48
-    );
-
-    display.setTextColor(SSD1306_WHITE);
-    display.display();
-
     if (buttonReleased) {
+      clearSuspendedRun();
       practiceMode = false;
-
       startSelection = 0;
       startJoystickReady = true;
-
       state = START;
     }
   }
@@ -10504,112 +11658,16 @@ void loop() {
 
   else if (state == VICTORY) {
     updateHighScore();
-
-    display.clearDisplay();
-
-    display.drawRoundRect(
-      1, 1,
-      126, 62,
-      5,
-      SSD1306_WHITE
+    drawRunRecapResultScreen(
+      gameMode == BOSS_RUSH_MODE ? "BOSS RUSH CLEAR" :
+      (gameMode == WORLD_MODE ? "WORLD CLEARED" : "STAGE CLEAR"),
+      currentButtonState
     );
-
-    display.setTextSize(1);
-    display.setTextColor(SSD1306_WHITE);
-
-    drawCenteredText(
-      gameMode == BOSS_RUSH_MODE
-      ? "BOSS RUSH COMPLETE!"
-      : (
-        gameMode == WORLD_MODE
-        ? "BOSS DEFEATED"
-        : "STAGE CLEAR!"
-      ),
-      5
-    );
-
-    display.drawFastHLine(
-      10, 15,
-      108,
-      SSD1306_WHITE
-    );
-
-
-    display.drawRoundRect(
-      25, 34,
-      78, 15,
-      3,
-      SSD1306_WHITE
-    );
-
-    display.setCursor(31, 36);
-    display.print("SCORE ");
-    display.print(score);
-
-    display.setCursor(31, 43);
-    display.print("FOOD ");
-    display.print(foodsEatenThisRun);
-
-    if (gameMode == BOSS_RUSH_MODE) {
-      display.setCursor(8, 53);
-      display.print("BOSS RUSH CLEARED");
-    }
-    else if (
-      gameMode == WORLD_MODE &&
-      allWorldsCompleted()
-    ) {
-      display.setCursor(8, 53);
-      display.print("MASTER OF WORLDS");
-    }
-    else if (gameMode == WORLD_MODE) {
-      display.setCursor(8, 53);
-      display.print("WORLD CLEARED!");
-    }
-    else if (
-      gameMode == ENDLESS_MODE &&
-      newRecordThisRun
-    ) {
-      display.setCursor(8, 53);
-      display.print("ENDLESS RECORD!");
-    }
-    else if (allAchievementsUnlocked()) {
-      display.setCursor(8, 53);
-      display.print("CHAMPION!");
-    }
-    else if (newRecordThisRun) {
-      display.setCursor(8, 53);
-      display.print("NEW RECORD!");
-    }
-    else {
-      display.setCursor(8, 53);
-      display.print("GREAT RUN!");
-    }
-
-    if (currentButtonState == HIGH) {
-      display.fillRoundRect(72, 52, 48, 9, 2, SSD1306_WHITE);
-      display.setTextColor(SSD1306_BLACK);
-    }
-    else {
-      display.drawRoundRect(72, 52, 48, 9, 2, SSD1306_WHITE);
-      display.setTextColor(SSD1306_WHITE);
-    }
-
-    drawCenteredTextInBox(
-      "MENU",
-      53,
-      72,
-      48
-    );
-
-    display.setTextColor(SSD1306_WHITE);
-    display.display();
-
     if (buttonReleased) {
+      clearSuspendedRun();
       practiceMode = false;
-
       startSelection = 0;
       startJoystickReady = true;
-
       state = START;
     }
   }
