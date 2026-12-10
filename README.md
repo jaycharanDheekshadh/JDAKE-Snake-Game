@@ -6,7 +6,7 @@ JDAKE is a feature-packed hardware-based Snake game developed by **Jaycharan Dhe
 
 The project originally started with the **Arduino Mega 2560 and SSD1306 OLED display** and has now expanded to the ESP32 platform with two separately maintained display editions.
 
-JDAKE V1.3 SZN-2 introduces five unique worlds, a five-stage Boss Rush, expanded Ranked progression, account-based customization and several new gameplay systems.
+JDAKE V1.4 ULTRA expands the game to **11 game modes**, introduces **Adaptive Boss AI**, adds an **on-demand offline Wi-Fi Leaderboard**, and builds on the five-world, five-stage Boss Rush, and Season 2 Ranked systems.
 
 Any bugs or issues? Report them in the **Issues** section!
 
@@ -15,14 +15,15 @@ Any bugs or issues? Report them in the **Issues** section!
 ## 🎮 Features
 
 - 4 difficulty levels: Easy, Normal, Hard and Extreme
-- 5 game modes
+- 11 game modes (including 6 new V1.4 ULTRA modes)
 - 5 unique game worlds
-- World-specific obstacles and boss encounters
+- World-specific obstacles and Adaptive Boss AI encounters
 - 5-stage Boss Rush
 - Champion Tournament (Ranked)
 - 20 ranked levels
 - Season-based ranked progression
 - Ranked Record Book and season archives
+- On-demand Wi-Fi Local Account Leaderboard (`JDAKE-ARCADE` hotspot)
 - Player accounts (up to 6 accounts)
 - Achievements and survival medals
 - Daily challenges and rewards
@@ -35,7 +36,7 @@ Any bugs or issues? Report them in the **Issues** section!
 - Run Recap and statistics
 - Hardware Diagnostics
 - 5 Custom Startup Screens
-- Ranked protection and inactivity decay
+- Ranked protection and 2-hour active inactivity decay
 - EEPROM-compatible local save system
 - Display themes and customization
 - Tutorial and settings menus
@@ -44,7 +45,7 @@ Any bugs or issues? Report them in the **Issues** section!
 
 ## 🖥️ Supported Editions
 
-JDAKE V1.3 SZN-2 supports two separate ESP32 display editions.
+JDAKE V1.4 ULTRA supports two separate ESP32 display editions.
 
 ### 1. OLED Edition
 
@@ -61,7 +62,7 @@ JDAKE V1.3 SZN-2 supports two separate ESP32 display editions.
 - ESP32 Dev Module / ESP32-WROOM
 - 1.9-inch ST7789 TFT display
 - 170×320 native resolution
-- Landscape runtime: 320×170
+- Landscape runtime: 320×170 (streamed via a 640-byte scanline buffer)
 - HW-504 joystick
 - Full-colour RGB565 graphics
 - Colour-coded standard, mid and premium food
@@ -89,7 +90,7 @@ Display-specific development is maintained in its respective branch to keep both
 
 ## 🌍 Game Worlds
 
-JDAKE now features **five unique worlds**.
+JDAKE features **five unique worlds**.
 
 1. **Jungle Ruins** – Explore the ancient jungle.
 2. **Desert** – Survive the scorching desert.
@@ -97,7 +98,7 @@ JDAKE now features **five unique worlds**.
 4. **Space** – Take the snake beyond Earth!
 5. **Abyssal Depths** – Explore a mysterious underwater environment.
 
-Each world features its own environment, obstacles and boss encounter.
+Each world features its own environment, obstacles and Adaptive Boss AI encounter.
 
 ### World Unlock Progression
 
@@ -111,7 +112,7 @@ Each world features its own environment, obstacles and boss encounter.
 
 ### 🌊 World 5 – Abyssal Depths
 
-Abyssal Depths is the fifth world introduced in the expanded V1.3 SZN-2 world system.
+Abyssal Depths is the fifth world in the expanded world system.
 
 It features:
 - Underwater-themed environments
@@ -125,17 +126,26 @@ The Abyssal Leviathan has **20 HP**, compared with the original four world bosse
 
 ## 🎮 Game Modes
 
-JDAKE includes five game modes:
+JDAKE V1.4 ULTRA includes **11 game modes**:
 
+### Core Modes
 - **Normal Mode** – Classic Snake gameplay.
 - **World Mode** – Explore all five worlds, overcome obstacles and defeat bosses.
 - **Endless Mode** – Continue playing and aim for high scores.
 - **Champion Tournament** – Compete through the Ranked progression system.
 - **Boss Rush** – Challenge all five world bosses in a continuous sequence.
 
+### V1.4 ULTRA Special Modes
+- **Rival Snake** – Race an AI rival snake to 50 points for the same food, or force it to crash.
+- **Blackout Mode** – Navigate the arena with only a small circular light radius around the snake's head.
+- **Enemy Wave** – Survive 10 escalating waves of up to 3 AI enemy snakes (**Scout**, **Hunter**, and **Blocker**).
+- **Infection Mode** – Collect 8 foods within 60 seconds before the infection spreads from tail to head.
+- **Last Seconds** – Start with 30 seconds on the clock; each food adds +2 seconds (capped at 45 seconds).
+- **Starvation Mode** – Start at 6 segments and lose 1 tail segment every 4 seconds unless you eat to reset the hunger timer.
+
 ### ⚔️ Boss Rush – Five Stages
 
-Boss Rush now includes all five worlds.
+Boss Rush includes all five worlds with **Adaptive Boss AI** that tracks your recent movement patterns to counter dominant routes.
 
 | Stage | Boss |
 |---|---|
@@ -148,7 +158,7 @@ Boss Rush now includes all five worlds.
 Boss Rush features:
 - Five consecutive boss encounters
 - 3 starting lives
-- Boss-specific attack patterns
+- Adaptive boss attack patterns
 - Increasing attack intensity
 - Final boss with 20 HP
 - First-clear exclusive RUSH CROWN reward
@@ -159,6 +169,18 @@ The original four bosses retain 8 HP each. Abyssal Leviathan has 20 HP.
 
 ---
 
+## 📶 Wi-Fi Local Account Leaderboard
+
+JDAKE V1.4 ULTRA introduces an on-demand **ESP32 SoftAP Web Leaderboard** that works completely offline—no router or internet connection required.
+
+- Open **Settings → WiFi Leaderboard** to start the hotspot.
+- Connect any phone or laptop to the Wi-Fi network **`JDAKE-ARCADE`**.
+- Open **`http://192.168.4.1`** in a web browser.
+- View live sorted tables for **Champion Tournament (JRP, Rank, Round)** and **Best Easy, Normal, Hard, and Extreme** scores across all local accounts.
+- Press the joystick button to stop the server and turn Wi-Fi off.
+
+---
+
 ## 🏆 Ranked System
 
 The Champion Tournament features a competitive progression system using JRP (JDAKE Ranked Points).
@@ -166,8 +188,8 @@ The Champion Tournament features a competitive progression system using JRP (JDA
 - 20 ranked levels
 - Rank promotion and demotion
 - Rank-specific icons and animations
-- Ranked protection through the JRP Shield
-- Ranked inactivity and Elo decay
+- Ranked protection through the JRP Shield (below Gold I)
+- Ranked inactivity and Elo decay (2-hour active timer with a 15-minute warning for Gold I and above)
 - Seasonal progression and rewards
 - Season 2 peak-rank tracking
 - Ranked Record Book
@@ -267,7 +289,7 @@ This provides a convenient way to view player progression.
 
 ## 💾 Save & Resume
 
-JDAKE V1.3 SZN-2 introduces a Save & Resume system.
+JDAKE includes a Save & Resume system for eligible runs.
 
 Eligible game modes:
 - Normal Mode
@@ -286,7 +308,7 @@ The system stores core run information, including:
 - Power-ups collected
 - Active play time
 
-Practice runs, Ranked runs, World Mode and Boss Rush are not eligible for Save & Resume.
+Practice runs, Ranked runs, World Mode, Boss Rush, and V1.4 special modes are not eligible for Save & Resume.
 
 Suspended-run records are account-specific and checksum-verified. A checkpoint is consumed after a successful resume to prevent repeatedly restoring the same saved run.
 
@@ -312,7 +334,7 @@ The recap is saved for the active local account.
 
 ## 🧪 Hardware Diagnostics
 
-JDAKE V1.3 SZN-2 includes a Hardware Diagnostics menu.
+JDAKE includes a built-in Hardware Diagnostics menu.
 
 Available tests:
 
@@ -419,6 +441,8 @@ OLED I²C initialization:
 
 - Wire
 - EEPROM (ESP32 Arduino core)
+- WiFi (ESP32 Arduino core)
+- WebServer (ESP32 Arduino core)
 - Adafruit GFX Library
 - Adafruit SSD1306
 
@@ -426,6 +450,8 @@ OLED I²C initialization:
 
 - SPI
 - EEPROM (ESP32 Arduino core)
+- WiFi (ESP32 Arduino core)
+- WebServer (ESP32 Arduino core)
 - Adafruit GFX Library
 - Adafruit ST7735 and ST7789 Library
 
@@ -437,7 +463,7 @@ The Arduino Mega 2560 was used by earlier JDAKE versions, including the original
 
 It remains documented for players using older versions.
 
-**The Arduino Mega 2560 is not the target board for the V1.3 SZN-2 ESP32 editions.**
+**The Arduino Mega 2560 is not the target board for the V1.3+ ESP32 editions.**
 
 ## Legacy Hardware Requirements
 
@@ -536,6 +562,15 @@ The OLED and TFT ESP32 editions maintain compatible account and progression save
 - Shield-specific visual effects.
 - Display-specific rendering improvements.
 
+### V1.4 ULTRA
+
+**ESP32 OLED and TFT Editions**
+
+- Six new game modes: Rival Snake, Blackout Mode, Enemy Wave (10 waves with Scout, Hunter, and Blocker AI), Infection Mode, Last Seconds, and Starvation Mode.
+- Adaptive Boss AI that tracks player movement tendencies and counters dominant routes.
+- On-demand Wi-Fi Local Account Leaderboard (`JDAKE-ARCADE` hotspot at `http://192.168.4.1`).
+- Updated Ranked JRP decay timer to 2 hours (120 minutes) with a 15-minute warning for non-RTC ESP32 builds and safe EEPROM migration on boot.
+
 ---
 
 ## 🐛 Bug Reporting
@@ -582,8 +617,8 @@ _Recognized by the JDAKE developer._
 
 Thank you for checking out JDAKE Snake Game!
 
-Have fun playing, exploring all five worlds, completing challenges, defeating all five Boss Rush bosses and climbing the Ranked ladder.
+Have fun playing, exploring all five worlds, conquering all 11 game modes, defeating all five Boss Rush bosses and climbing the Ranked ladder.
 
-**One game. Two display editions. Five worlds. Five boss stages. Endless challenges.**
+**One game. Two display editions. Five worlds. Eleven modes. Endless challenges.**
 
 🐍 **Welcome to JDAKE!**
